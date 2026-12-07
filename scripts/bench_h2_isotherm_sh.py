@@ -32,7 +32,6 @@ from vdwp.cage import (
     multi_occupancy_histogram,
     multi_occupancy_sis,
 )
-from vdwp.cage.lattice import _wrap_centered, tip4pice_body_sites
 from vdwp.eos import pr_eos_mixture
 from vdwp.models import GuestParams
 
@@ -57,50 +56,12 @@ def h2_fugacity_pa(T: float, P_pa: float) -> float:
 
 def build_hs3_20hedron_env(seed: int = 1, density_g_cm3: float = 0.777) -> tuple[CageEnvironment, dict]:
     """Generate sH (GenIce2 HS3) TIP4P/Ice supercell and extract a 5^12 6^8 (20-hedron) cage."""
-    from genice2.genice import GenIce
-    from genice2.plugin import Format, Lattice, Molecule
-
-    np.random.seed(seed)
-    lat = Lattice("HS3")
-    ice = GenIce(lat, density=density_g_cm3, reshape=np.diag((2, 2, 2)))
-    raw = ice.generate_ice(Format("raw", stage=[1, 5]), water=Molecule("tip4p"))
-
-    cell_aa = np.asarray(raw["repcell"], dtype=np.float64) * 10.0
-    com_aa = np.asarray(raw["reppositions"], dtype=np.float64) @ cell_aa
-    rotmats = np.asarray(raw["rotmatrices"], dtype=np.float64)
-
-    body_sites, body_q = tip4pice_body_sites()
-    all_sites = com_aa[:, None, :] + np.einsum("si,nij->nsj", body_sites, rotmats)
-    oxygen_pos = all_sites[:, 0, :].copy()
-    charge_pos = all_sites[:, 1:, :].reshape(-1, 3).copy()
-    charge_val = np.tile(body_q[1:], len(com_aa))
-
-    cagetypes = [str(ct) for ct in raw["repcagetype"]]
-    cage_centers = np.asarray(raw["repcagepos"], dtype=np.float64) @ cell_aa
-    idx20 = [i for i, ct in enumerate(cagetypes) if ct == "20"][0]
-
-    center = cage_centers[idx20]
-    o_raw = oxygen_pos - center
-    o_shifted = _wrap_centered(o_raw, cell_aa)
-    mol_shift = o_shifted - o_raw
-    q_shifted = (charge_pos.reshape(len(com_aa), 3, 3) - center + mol_shift[:, None, :]).reshape(-1, 3)
-
-    dists = np.sort(np.linalg.norm(o_shifted, axis=1))
+    lat = generate_tip4pice_lattice("HS3", seed=seed, density=density_g_cm3)
+    env = extract_cage_environment(lat, lat.cage_indices(20)[0])
+    dists = np.sort(np.linalg.norm(env.oxygen_pos, axis=1))
     wall36 = dists[:36]
-    env = CageEnvironment(
-        structure="HS1",  # placeholder Literal tag for sH (HS3)
-        cage_type=20,
-        cage_index=idx20,
-        seed=seed,
-        cell=cell_aa,
-        oxygen_pos=o_shifted,
-        charge_pos=q_shifted,
-        charge_val=charge_val,
-        wall_radius_aa=float(np.mean(wall36)),
-        min_wall_radius_aa=float(wall36[0]),
-    )
     meta = {
-        "n_waters": int(len(com_aa)),
+        "n_waters": int(lat.n_waters),
         "density_g_cm3": density_g_cm3,
         "wall36_min_aa": float(wall36[0]),
         "wall36_mean_aa": float(np.mean(wall36)),

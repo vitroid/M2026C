@@ -8,7 +8,7 @@
 \usepackage{array}
 \usepackage{xcolor}
 \usepackage{listings}
-\usepackage{natbib}
+\usepackage[numbers,sort&compress]{natbib}
 \usepackage[colorlinks=true,linkcolor=blue!60!black,citecolor=blue!60!black,urlcolor=blue!60!black]{hyperref}
 
 \graphicspath{{../figures/}}
@@ -73,13 +73,13 @@ CS-I、CS-II、TS-I、および sH 構造のケージと 6 種の代表的なゲ
 
 クラスレート水和物（包接水和物）は、水素結合した水分子が形成する多面体ケージ（$5^{12}, 5^{12}6^2, 5^{12}6^3, 5^{12}6^4, 5^{12}6^8$ など）の内部にゲスト分子を包接して安定化する非化学量論結晶である\citep{SloanKoh2008}。ホスト水格子は氷則（Bernal--Fowler 則）を満たす膨大な数のプロトン配置をとるため、結晶中にはプロトン無秩序が存在する。また、各ケージのゲスト占有率は温度、圧力、および気相組成に応じて連続的に変化し、高圧水素ハイドレートなどでは 1 つのケージに複数のゲスト分子が入る多重占有も生じる\citep{Mao2002}。こうした相平衡、結晶構造選択性（立方構造 I 型 CS-I、立方構造 II 型 CS-II、正方構造 I 型 TS-I、六方構造 H 型 sH 間の競合）、および多重占有を記述する標準理論として、van der Waals--Platteeuw（vdWP）統計熱力学理論\citep{vdWP1959}および格子振動を取り入れた拡張理論\citep{Tanaka1994}が広く用いられてきた。
 
-vdWP 理論では、ホスト水格子とゲスト分子の微視的相互作用は、ケージ種 $c$ と占有数 $n$ ごとの配置自由エネルギー $\fcfg_{c,n}(T)$ へ集約される（単一占有では Langmuir 吸着定数 $C_c(T)$ と等価である）。したがって、$\fcfg_{c,n}(T)$ を精密に算出できれば、任意の温度、圧力、および多成分組成における相図の構築や、混合水和物の構造相転移を制御するゲスト分子の探索\citep{Matsumoto2011,Matsumoto2022}を高速かつ見通しよく行える。
+vdWP 理論では、ホスト水格子とゲスト分子の微視的相互作用は、ケージ種 $c$ と占有数 $n$ ごとの配置自由エネルギー $\fcfg_{c,n}(T)$ へ集約される（単一占有では Langmuir 吸着定数 $C_c(T)$ と等価である）。したがって、$\fcfg_{c,n}(T)$ を精密に算出できれば、任意の温度、圧力、および多成分組成における相図の構築や、水和物の構造選択性解析および構造相転移を制御するゲスト分子の探索\citep{Matsumoto2011,Matsumoto2022}を高速かつ見通しよく行える。
 
 しかし、全原子モデルに基づく $\fcfg_{c,n}(T)$ の計算には長らく計算コストと物理的忠実性の間に大きな隔たりがあった。
 \begin{enumerate}
   \item \textbf{球対称 Lennard-Jones--Devonshire（LJD）近似とセルポテンシャル法}：ケージ壁の水分子を球殻上に一様平均して 1 次元積分へ帰着させる LJD 近似\citep{SloanKoh2008}や、球平均セルポテンシャルを用いる手法\citep{Anderson2005}は高速である。しかし、非球形分子の配向自由度、極性分子と水プロトン配置の静電相互作用、プロトン無秩序によるケージ間のばらつき、およびゲスト間反発を伴う多重占有をそのままでは扱えない。
   \item \textbf{全原子分子動力学（MD）およびモンテカルロ（MC）法}：MD 熱力学積分や拡張アンサンブル MC 法は格子柔軟性や全原子相互作用を直接取り込める\citep{Cao2002,Alavi2005,Alavi2006,Waage2017}。その反面、1 つの温度、ゲスト種、およびケージ構造の組合せにつき数時間から数日の計算時間が必要であり、多数の候補分子のスクリーニングや広範な相図構築には負荷が大きい。
-  \item \textbf{全原子剛体の 6 次元直接積分}：剛体水ケージ内でゲスト分子の並進 3 自由度と回転 3 自由度を直接積分する手法は、非球形分子や第一原理ポテンシャルによる高精度予測に用いられてきた\citep{Tanaka1994,Sun2005}。しかし、空間格子とオイラー角の全数走査では非直線分子の配置数が数億点に達するうえ、各配置で水分子との直接ペア和 $O(N_{\mathrm{site}} N_{\mathrm{water}})$ を要する。さらに温度を変えるたびに積分をやり直す実装では、相図計算における温度掃引の負荷も大きくなる。
+  \item \textbf{全原子剛体の 6 次元直接積分}：剛体水ケージ内でゲスト分子の並進 3 自由度と回転 3 自由度を直接数値積分する手法は、非球形分子や第一原理ポテンシャルによる高精度予測に用いられてきた\citep{Sun2005}（なお格子振動を伴う非球形ゲストについては、極小配置周りの調和・非調和振動展開を用いる定式化も提案されている\citep{Tanaka1994}）。しかし、空間格子とオイラー角の全数走査では非直線分子の配置数が数億点に達するうえ、各配置で水分子との直接ペア和 $O(N_{\mathrm{site}} N_{\mathrm{water}})$ を要する。さらに温度を変えるたびに積分をやり直す実装では、相図計算における温度掃引の負荷も大きくなる。
 \end{enumerate}
 
 多孔質結晶（ゼオライトや金属有機構造体 MOF）の吸着計算の分野では、ホスト格子との相互作用を 3 次元エネルギーグリッドとして事前計算し、3 次補間（Hermite 補間や 3 次多項式補間）で高速評価する手法が広く使われている\citep{June1990,Dubbeldam2016}。ただし従来のグリッド法はゲスト原子種ごとに 3 次元格子を作り直す設計が多く、クラスレート水和物の vdWP 配置積分（多温度評価、プロトン無秩序平均、および多重占有積分）に向けた体系的な最適化と検証は十分になされてこなかった。
@@ -285,7 +285,7 @@ THF や $\mathrm{CH_3Br}$ のように大きく非対称な極性ゲスト分子
 \end{equation}
 ここで $s_{\mathrm{sym}} = 2$（同種 $A=B$）または $1$（異種 $A\neq B$）である。$N^3$ 格子上の離散畳み込みを、循環エイリアシングを完全に除くゼロパディング長 $N_{\mathrm{pad}} \ge 2N - 1$（高速 FFT 長）の実数高速フーリエ変換で計算する。これにより計算量は直接和の $O(N^6)$ から $O(N^3 \log N)$ へ下がり、サンプリングノイズがゼロの決定的解が得られる。
 
-本手法の重要な数理的性質は、格子間隔 $h$ に対する\textbf{スペクトル（指数的）収束}である。内接球マスク $|\vc{r}| \le \Rcav$ の内部でケージ壁に近づくと $w_1(\vc{r}) \to +\infty$ となるため、$\rho(\vc{r}) \to 0$ が $C^\infty$ 級に急減衰し、被積分関数とその全階微分が境界で滑らかにゼロになる。その結果、Euler--Maclaurin の公式における境界微分項がすべて消失し、3 次元台形則（格子和）が任意の代数次数を超える指数的収束を示す\citep{Trefethen2014}。副産物として、正規化された 2 体周辺確率密度
+本手法の重要な数理的性質は、格子間隔 $h$ に対する\textbf{スペクトル（超代数〜指数的）収束}である。内接球マスク $|\vc{r}| \le \Rcav$ の内部でケージ壁に近づくと $w_1(\vc{r}) \to +\infty$ となるため、$\rho(\vc{r}) \to 0$ およびその高階微分が境界に向かって急激にゼロへ減衰する。その結果、Euler--Maclaurin の公式における境界微分項が事実上消失し、滑らかな（実解析的な）被積分関数に対する 3 次元台形則（格子和）は任意の代数次数を超える超代数・指数的収束を示す\citep{Trefethen2014}。副産物として、正規化された 2 体周辺確率密度
 \begin{equation}
   p_B(\vc{r}_2) = \frac{\rho_B(\vc{r}_2)\,(\rho_A * K_{AB,\beta})(\vc{r}_2)}{\int \rho_B (\rho_A * K_{AB,\beta})\, d\vc{r}_2}
   \label{eq:marginal_density}
@@ -475,8 +475,8 @@ GenIce2 により生成した独立な $M=16$ 個のプロトン無秩序ケー�
 
 $\mathrm{H_2}$（Michels LJ モデル\citep{Michels1960}, $\sigma=2.958\,\text{\AA}, \varepsilon/\kB=36.7\,\mathrm{K}$）および $\mathrm{CH_4}$（TraPPE モデル）を対象に、CS-II 16 面体（$5^{12}6^4$）と 12 面体（$5^{12}$）における多重占有 3 解法と一様モンテカルロ法（Naive MC、事前計算 3D 場を使用）を $T=250\,\mathrm{K}$ で比較した（図~\ref{fig:multi_bench}、表~\ref{tab:fft_conv}、表~\ref{tab:multi_bench}）。
 
-\paragraph{3D FFT のスペクトル（指数的）収束}
-表~\ref{tab:fft_conv}および図~\ref{fig:multi_bench}(a)に示すように、CS-II 16 面体中の $\mathrm{H_2+H_2}$ 二重占有において、3D FFT 畳み込みは $h = 0.20\,\text{\AA}$（$41^3$ 格子、FFT 計算時間 \textbf{19.4 ms}）の段階ですでに $h=0.08\,\text{\AA}$ の厳密値と $1.5\times 10^{-5}\,\mathrm{kJ/mol}$ 以内で一致する。$h = 0.15\,\text{\AA}$（85.6 ms）以上では有効数字 8 桁（差 $10^{-6}\,\mathrm{kJ/mol}$ 未満）が一致し、内接球マスク内で境界値が滑らかに減衰することによる指数的収束\citep{Trefethen2014}を裏付けている。
+\paragraph{3D FFT のスペクトル収束}
+表~\ref{tab:fft_conv}および図~\ref{fig:multi_bench}(a)に示すように、CS-II 16 面体中の $\mathrm{H_2+H_2}$ 二重占有において、3D FFT 畳み込みは $h = 0.20\,\text{\AA}$（$41^3$ 格子、FFT 計算時間 \textbf{19.4 ms}）の段階ですでに $h=0.08\,\text{\AA}$ の厳密値と $1.5\times 10^{-5}\,\mathrm{kJ/mol}$ 以内で一致する。$h = 0.15\,\text{\AA}$（85.6 ms）以上では有効数字 8 桁（差 $10^{-6}\,\mathrm{kJ/mol}$ 未満）が一致し、内接球マスク内で被積分関数と境界微分が滑らかに減衰することによる台形則の超代数・指数的収束\citep{Trefethen2014}を裏付けている。
 
 \begin{table}[t]
   \centering
@@ -546,7 +546,7 @@ $\mathrm{H_2}$（Michels LJ モデル\citep{Michels1960}, $\sigma=2.958\,\text{\
 CS-II 16 面体で参照温度 $T_0 = 600\,\mathrm{K}$ を用いて一度だけ構築した 3 本のヒストグラム（$n=2,3,4$; 総サンプル $2.1\times 10^6$）から、$T = 100\text{--}300\,\mathrm{K}$ の自由エネルギーを再重み付け評価した。3 本合計の 1 温度あたりの評価時間は \textbf{0.58 ms} であった（図~\ref{fig:isotherms}(a)）。各温度で独立に計算した 3D FFT（$n=2$）および SIS（$n=3,4$）と比較すると、$n=2$ は全温度域で差 $0.0002\text{--}0.0042\,\mathrm{kJ/mol}$、$n=3$ は差 $0.007\text{--}0.056\,\mathrm{kJ/mol}$ で一致した。$n=4$ は $150\text{--}300\,\mathrm{K}$ で差 $0.07\text{--}0.16\,\mathrm{kJ/mol}$（SE の範囲内）であったが、極低温 $T = 100\,\mathrm{K}$ では $T_0 = 600\,\mathrm{K}$ との温度差による低エネルギー側の標本不足から $+0.63 \pm 0.25\,\mathrm{kJ/mol}$ の系統偏りが生じた。したがって、極低温かつ高充填の条件では提案温度 $T_0$ を下げるか SIS を用いるべきである。
 
 \paragraph{CS-II $\mathrm{H_2}$ ハイドレートの圧力と占有数の等温線}
-実在 $\mathrm{H_2}$ 気体のフガシティを Peng--Robinson 状態方程式\citep{Peng1976}（$T_c=33.145\,\mathrm{K}, P_c=1.2964\,\mathrm{MPa}, \omega=-0.219$）で評価し、式\eqref{eq:grand_partition}により CS-II $\mathrm{H_2}$ ハイドレートの等温線（$T=150, 200, 250\,\mathrm{K}$; $P=1\text{--}300\,\mathrm{MPa}$）を計算した（図~\ref{fig:isotherms}(b)）。$P = 200\,\mathrm{MPa}$ における小ケージ・大ケージの平均占有数および総水素貯蔵重量\%は、$T=250\,\mathrm{K}$ で $\langle n_{12}\rangle = 0.97, \langle n_{16}\rangle = 2.50$（$2.84\,\mathrm{wt\%}$）、$T=200\,\mathrm{K}$ で $\langle n_{12}\rangle = 0.99, \langle n_{16}\rangle = 2.86$（$3.09\,\mathrm{wt\%}$）、$T=150\,\mathrm{K}$ で $\langle n_{12}\rangle = 1.00, \langle n_{16}\rangle = 3.39$（$3.42\,\mathrm{wt\%}$）となった。小ケージの単一占有プラトーと大ケージの 3--4 重占有への連続移行という先行研究の知見\citep{Patchkovskii2003,Alavi2005,Strobel2009}を、数秒の計算で再現している。
+実在 $\mathrm{H_2}$ 気体のフガシティを Peng--Robinson 状態方程式\citep{Peng1976}（$T_c=33.145\,\mathrm{K}, P_c=1.2964\,\mathrm{MPa}, \omega=-0.219$）で評価し、式\eqref{eq:grand_partition}により CS-II $\mathrm{H_2}$ ハイドレートの等温線（$T=150, 200, 250\,\mathrm{K}$; $P=1\text{--}300\,\mathrm{MPa}$）を計算した（図~\ref{fig:isotherms}(b)）。$P = 200\,\mathrm{MPa}$ における小ケージ・大ケージの平均占有数および総水素貯蔵重量\%は、$T=250\,\mathrm{K}$ で $\langle n_{12}\rangle = 0.97, \langle n_{16}\rangle = 2.50$（$2.84\,\mathrm{wt\%}$）、$T=200\,\mathrm{K}$ で $\langle n_{12}\rangle = 0.99, \langle n_{16}\rangle = 2.86$（$3.09\,\mathrm{wt\%}$）、$T=150\,\mathrm{K}$ で $\langle n_{12}\rangle = 1.00, \langle n_{16}\rangle = 3.39$（$3.42\,\mathrm{wt\%}$）となった。大ケージが 3--4 重占有へ連続移行する一方、小ケージが単一占有プラトーに留まるという CS-II 水素ハイドレートの占有挙動\citep{Alavi2005,Strobel2009}（初期の統計力学解析では小ケージ二重占有も議論された\citep{Patchkovskii2003}）を、数秒の計算で再現している。
 
 \paragraph{sH 20 面体 $5^{12}6^8$ での $n=1\dots 6$ 高充填ラダー}
 高次元積分へのスケーラビリティを検証するため、構造 H（sH, 34 水分子単位胞, $\rho=0.777\,\mathrm{g/cm}^3$）の大きな 20 面体ケージ $5^{12}6^8$（壁水分子 36 個、壁半径 $4.74\text{--}6.64\,\text{\AA}$, 平均 $5.36\,\text{\AA}$）に対して $n=1\dots 6$（最大 18 次元配置積分）を $T=250\,\mathrm{K}$ で評価した（図~\ref{fig:isotherms}(c)）。
@@ -692,7 +692,7 @@ print(f"H2 @200 MPa: <n>={n_mean:.2f}, omega={omega:.3f} kJ/mol")
 
 本研究は、JSPS 科研費（Grant No.~24K22187）、JSPS 地域中核・特色ある研究大学強化促進事業（J-PEAKS、Grant No.~JPJS00420230010）、および自然科学研究機構 計算科学研究センターによる計算資源の提供（課題番号 26-IMS-C031）の支援を受けて行われた。クラスレート水和物の熱力学および相図に関する有益な議論に対し、田中秀樹氏ならびに矢ヶ崎琢磨氏に感謝する。本研究および本技術報告（プレプリント）の作成にあたり、著者はアルゴリズムの実装、ベンチマーク実験スクリプトおよび作図コードの作成、文献照合、ならびに草稿執筆の主要部分において AI コーディング・執筆アシスタント（Google Gemini）と協働した。物理的定式化と課題設定は著者が主導し、すべての数式、数値結果、図表、および引用文献を著者が確認・検証したうえで、本稿の科学的内容に対して全責任を負う。
 
-\bibliographystyle{unsrtnat}
+\bibliographystyle{aipnum4-2}
 \bibliography{references}
 
 \end{document}
