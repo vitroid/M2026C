@@ -1,0 +1,16 @@
+[project]
+name = "m2026c"
+version = "0.1.0"
+description = "Benchmarks, figures, and manuscript for M2026C (fast and exact cage free-energy integration for vdWP theory)"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "numpy>=2.0",
+    "scipy>=1.13",
+    "matplotlib>=3.9",
+    "genice2>=2.2",
+    "vdwp>=0.3.0",
+]
+
+[tool.uv.sources]
+vdwp = { path = "../vdwp", editable = true }
