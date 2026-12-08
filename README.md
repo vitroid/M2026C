@@ -21,7 +21,7 @@ All core algorithms are implemented in the open-source Python library **`vdwp`**
   - `plot_figures.py` (Generates all 6 publication figures in `figures/`)
 - `data/`: Saved JSON / NPZ numerical results from all experiments.
 - `figures/`: Vector PDF and 300-DPI PNG figures (`fig1`–`fig6`).
-- `manuscript/`: LaTeX source (`main.tex`), BibTeX references (`references.bib`), and compiled PDF.
+- `manuscript/`: LaTeX sources (`M2026C.tex` in English, `M2026C-ja.tex` in Japanese), BibTeX references (`references.bib`), and compiled PDFs (`M2026C.pdf`, `M2026C-ja.pdf`).
 
 ## Reproducing Benchmarks and Figures
 
@@ -29,7 +29,8 @@ All core algorithms are implemented in the open-source Python library **`vdwp`**
 make sync       # Create environment with uv (outside Dropbox)
 make bench-all  # Run Exp A through Exp E
 make figs       # Regenerate Figures 1-6
-make pdf        # Compile manuscript/main.pdf via LuaLaTeX + BibTeX
+make pdf        # Compile English preprint manuscript/M2026C.pdf via pdfLaTeX + BibTeX
+make pdf-ja     # Compile Japanese manuscript/M2026C-ja.pdf via LuaLaTeX + BibTeX
 ```
 
 ## License

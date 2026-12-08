@@ -2,7 +2,7 @@
 export UV_PROJECT_ENVIRONMENT := $(HOME)/.local/share/venvs/M2026C
 PYTHON ?= $(UV_PROJECT_ENVIRONMENT)/bin/python
 
-.PHONY: sync check-env bench-a bench-b bench-c bench-d bench-e bench-all figs pdf clean-tex
+.PHONY: sync check-env bench-a bench-b bench-c bench-d bench-e bench-all figs pdf pdf-ja pdf-all clean-tex
 
 sync:
 	uv sync
@@ -31,7 +31,12 @@ figs:
 	$(PYTHON) scripts/plot_figures.py
 
 pdf:
-	cd manuscript && latexmk -lualatex -bibtex -interaction=nonstopmode main.tex
+	cd manuscript && latexmk -pdf -bibtex -interaction=nonstopmode M2026C.tex
+
+pdf-ja:
+	cd manuscript && latexmk -lualatex -bibtex -interaction=nonstopmode M2026C-ja.tex
+
+pdf-all: pdf pdf-ja
 
 clean-tex:
-	cd manuscript && latexmk -c
+	cd manuscript && latexmk -c M2026C.tex M2026C-ja.tex
