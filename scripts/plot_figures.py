@@ -57,9 +57,9 @@ def save_fig(fig: plt.Figure, stem: str) -> None:
 
 def make_fig1_architecture() -> None:
     """Fig. 1: Conceptual architecture of the vdwp.cage unified framework."""
-    fig, ax = plt.subplots(figsize=(11.6, 5.1))
+    fig, ax = plt.subplots(figsize=(11.6, 4.7))
     ax.set_xlim(0, 11.6)
-    ax.set_ylim(0, 5.1)
+    ax.set_ylim(0, 4.65)
     ax.axis("off")
 
     def box(x, y, w, h, title, body, fc, ec, title_color="#111111"):
@@ -192,17 +192,6 @@ def make_fig1_architecture() -> None:
     arrow(5.56, 1.65, 5.84, 1.20, C_PURPLE)
     arrow(8.78, 3.45, 9.04, 2.85, C_DARK)
     arrow(8.78, 1.20, 9.04, 1.75, C_DARK)
-
-    ax.text(
-        5.80,
-        4.92,
-        "Unified Atomistic Cage Free-Energy Integration Framework",
-        ha="center",
-        va="top",
-        fontsize=11.5,
-        fontweight="bold",
-        color=C_DARK,
-    )
 
     save_fig(fig, "fig1_architecture")
 
