@@ -1,0 +1,806 @@
+\documentclass[11pt,a4paper]{article}
+
+% Layout and typography
+\usepackage[margin=22mm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb,bm}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage[colorlinks=true,linkcolor=blue!60!black,citecolor=blue!60!black,urlcolor=blue!60!black]{hyperref}
+
+\graphicspath{{../figures/}}
+
+\lstdefinestyle{pycode}{
+  language=Python,
+  basicstyle=\ttfamily\footnotesize,
+  keywordstyle=\color{blue!70!black}\bfseries,
+  commentstyle=\color{green!45!black}\itshape,
+  stringstyle=\color{orange!65!black},
+  backgroundcolor=\color{gray!7},
+  frame=single,
+  rulecolor=\color{gray!35},
+  frameround=tttt,
+  breaklines=true,
+  columns=fullflexible,
+  keepspaces=true,
+  showstringspaces=false,
+  xleftmargin=4pt,
+  xrightmargin=4pt,
+  aboveskip=8pt,
+  belowskip=8pt
+}
+
+% Helpful macros
+\newcommand{\kB}{k_{\mathrm{B}}}
+\newcommand{\fcfg}{f^{\mathrm{cfg}}}
+\newcommand{\Rcav}{R_{\mathrm{cav}}}
+\newcommand{\vc}[1]{\bm{#1}}
+\newcommand{\code}[1]{\texttt{#1}}
+
+\title{\Large\textbf{Fast and Accurate Atomistic Cage Free-Energy Integration\\for van der Waals--Platteeuw Theory}}
+
+\author{Masakazu Matsumoto\thanks{Email: \texttt{vitroid@gmail.com}}\\
+\small Research Institute for Interdisciplinary Science, Okayama University,\\
+\small 3-1-1 Tsushima-naka, Kita-ku, Okayama 700-8530, Japan}
+
+\date{\today}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent
+Predicting clathrate hydrate phase equilibria, structure selectivity, and multiple cage occupancy via van der Waals--Platteeuw (vdWP) theory hinges on the guest configurational free energy $\fcfg_n(T)$, yet existing methods force a trade-off between oversimplified spherical approximations and costly 6D quadrature or molecular dynamics. We present a pure-Python framework based on temperature-independent 1D configurational densities of states $g(w)$ that evaluates classical rigid-host, rigid-guest atomistic cage free energies to high numerical accuracy (relative to the underlying atomistic model Hamiltonian) in seconds to milliseconds. First, exploiting the single Lennard-Jones oxygen site of rigid water models, host interactions factorize mathematically identically for any combining rule into guest-independent 3D fields with 3D periodic Ewald electrostatics and a polyhedral convex-hull single-cage mask; tricubic B-splines on smooth effective-distance fields achieve root-mean-square errors of $1.2\text{--}3.5\times 10^{-4}\,\mathrm{kJ/mol}$ ($h = 0.10\,\text{\AA}$) and accelerate polar-guest evaluations by 181--432$\times$ (26--139$\times$ end-to-end including field build for a single guest). Second, a separated-pilot two-stage stratified randomized Sobol quasi-Monte Carlo (QMC) integrator with uniform $SO(3)/S^2$ orientations eliminates selection bias strictly while combining spatial stratification and QMC variance reduction, making multi-cage proton-disorder averaging routine. Third, three monatomic multiple-occupancy solvers reuse the identical 3D field: deterministic, noise-free 3D fast Fourier transform (FFT) convolution ($n=2$, $19\,\mathrm{ms}$, spectrally converged plus noise-free 2-body densities), importance-sampling histograms ($g_n(W)$), and field-guided sequential importance sampling with Markov chain Monte Carlo ($n = 1 \dots 6$). Validated against analytical 1D-quadrature solutions, a non-circular deterministic $n=3$ 3D FFT reference, multi-shell spherical LJD, and literature benchmarks across CS-I, CS-II, TS-I, and sH hydrates (including quantitative sensitivity analyses for lattice scaling, $n_{\max}$, high-pressure $\mathrm{H_2}$ equations of state, and second-order Feynman--Hibbs quantum corrections), all algorithms are implemented in the open-source \code{vdwp} package (\code{vdwp.cage} v0.3.1).
+\end{abstract}
+
+%======================================================================
+\section{Introduction}
+\label{sec:intro}
+%======================================================================
+
+Clathrate hydrates (gas hydrates) are nonstoichiometric inclusion crystals stabilized by guest molecules encaged inside polyhedral cavities (such as $5^{12}$, $5^{12}6^2$, $5^{12}6^3$, $5^{12}6^4$, and $5^{12}6^8$) formed by hydrogen-bonded water molecules~\citep{SloanKoh2008}. Because the host water network admits an extensive ensemble of proton configurations satisfying the Bernal--Fowler ice rules, real hydrate crystals exhibit proton disorder. Moreover, the fractional occupancy of each cage varies continuously with temperature, pressure, and fluid composition, and small guests under high pressure (most notably hydrogen hydrates) exhibit multiple occupancy of a single cavity~\citep{Mao2002}. The standard statistical thermodynamic framework for describing hydrate phase equilibria, crystal structure selectivity (competition among cubic structure~I [CS-I], cubic structure~II [CS-II], tetragonal structure~I [TS-I], and hexagonal structure~H [sH]), and multiple occupancy is the van der Waals--Platteeuw (vdWP) theory~\citep{vdWP1959} and its extensions incorporating host lattice vibrations~\citep{Tanaka1994}.
+
+In vdWP theory, all microscopic host--guest interactions are distilled into the configurational free energy $\fcfg_{c,n}(T)$ for cage type $c$ and occupancy number $n$ (for single occupancy, equivalent to the Langmuir adsorption constant $C_c(T)$). Once $\fcfg_{c,n}(T)$ is accurately known, phase diagrams across arbitrary temperatures, pressures, and multicomponent compositions, as well as structure-selectivity analyses and searches for guest species that tune structural phase transitions in mixed hydrates~\citep{Matsumoto2011,Matsumoto2022}, can be carried out rapidly and transparently.
+
+Historically, however, atomistic evaluation of $\fcfg_{c,n}(T)$ has faced a wide gap between physical fidelity and computational cost:
+\begin{enumerate}
+  \item \textbf{Spherical Lennard-Jones--Devonshire (LJD) and cell-potential approximations}: Averaging cage-wall water molecules uniformly over spherical shells reduces the integral to one dimension (LJD approximation~\citep{SloanKoh2008}; spherically averaged cell-potential method~\citep{Anderson2005}), making evaluation fast. However, these approaches cannot directly represent nonspherical molecular orientations, electrostatic coupling to disordered water protons, cage-to-cage proton-disorder variance, or guest--guest repulsion under multiple occupancy.
+  \item \textbf{All-atom molecular dynamics (MD) and Monte Carlo (MC) simulations}: MD thermodynamic integration and expanded-ensemble MC directly account for lattice flexibility and explicit molecular interactions~\citep{Cao2002,Alavi2005,Alavi2006,Waage2017}. On the other hand, each combination of temperature, guest species, and cage structure requires hours to days of computation, limiting high-throughput guest screening and dense phase-diagram construction.
+  \item \textbf{Direct 6D rigid-body atomistic quadrature}: Direct numerical integration over the three translational and three rotational degrees of freedom of a guest inside a rigid water cage has been used for accurate predictions with nonspherical molecules and \textit{ab initio} potentials~\citep{Sun2005} (while nonspherical guests coupled to lattice vibrations have also been formulated via harmonic and anharmonic vibrational expansions around energy minima~\citep{Tanaka1994}). Nevertheless, exhaustive spatial and Euler-angle grids for nonlinear molecules require hundreds of millions of configurations, each incurring an $O(N_{\mathrm{site}} N_{\mathrm{water}})$ pair sum. When integration is repeated at every temperature, temperature sweeps for phase-diagram calculations become even more costly.
+\end{enumerate}
+
+In the adsorption literature for nanoporous crystals (zeolites and metal--organic frameworks, MOFs), precomputing host--guest interactions on 3D energy grids with cubic interpolation (Hermite or tricubic polynomial interpolation) is widely established~\citep{June1990,Dubbeldam2016}. Building on that grid-interpolation paradigm, the present contribution consolidates four elements tailored specifically to clathrate hydrate vdWP calculations: (i)~guest-independent host-field factorization via the single LJ oxygen site of rigid water models (avoiding per-guest-atom grid rebuilds), (ii)~effective-distance transformation eliminating $r^{-12}$ B-spline ringing together with a polyhedral wall convex-hull cage boundary, (iii)~strictly unbiased separated-pilot two-stage stratified 6D Sobol QMC for proton-disorder ensemble averaging, and (iv)~unified reuse of the identical 3D field across three complementary multiple-occupancy solvers.
+
+The objective of this paper is to formulate, independently validate, and benchmark this unified atomistic cage-integration framework spanning single occupancy of rigid polyatomic and polar guests through high-loading multiple occupancy of monatomic guests. Section~\ref{sec:formulation} establishes the statistical mechanical conventions and analyzes the bottlenecks of naive 6D quadrature. Section~\ref{sec:methods} presents the guest-independent 3D potential-field decomposition, separated-pilot 6D stratified quasi-Monte Carlo (QMC) integration, and the three complementary multiple-occupancy solvers. Section~\ref{sec:benchmarks} quantitatively validates numerical accuracy, convergence, physical model sensitivities, and computational efficiency across six benchmark experiments (Exp~A--F). Section~\ref{sec:discussion} summarizes practical method-selection guidelines, modeling assumptions, and usage examples of the open-source implementation, followed by concluding remarks in Section~\ref{sec:conclusion} and complete force-field and simulation metadata in Appendix~\ref{app:params}.
+
+%======================================================================
+\section{Statistical Mechanical Formulation and Bottlenecks of Direct 6D Quadrature}
+\label{sec:formulation}
+%======================================================================
+
+\subsection{Configurational Partition Function and Free-Energy Convention}
+\label{subsec:convention}
+
+Consider an equilibrium system at temperature $T$ ($\beta = 1/(\kB T)$, or $1/(RT)$ in molar units). For classical rigid guest molecules, all kinetic prefactors (the thermal de~Broglie wavelength, principal moments of inertia, and molecular rotational symmetry number $\sigma_{\mathrm{rot}}$) cancel identically between the ideal-gas reference state and the encaged phase. We therefore define the \textbf{configurational partition function} $Z_1(\beta)$ and \textbf{configurational free energy} $\fcfg_1(T)$ using the normalized uniform average $\langle \cdots \rangle_{\vc{\Omega}}$ over orientation space $\mathcal{O}$ (a point for monatomic guests, the unit sphere $S^2$ for linear molecules, and the rotation group $SO(3)$ for nonlinear rigid bodies):
+\begin{equation}
+  Z_1(\beta) = \int_{V_{\mathrm{cage}}} \left\langle e^{-\beta w(\vc{r}, \vc{\Omega})} \right\rangle_{\vc{\Omega}} \, d\vc{r} \quad [\mathrm{m}^3],
+  \qquad
+  \fcfg_1(T) = -\frac{1}{\beta} \ln\!\left(\frac{Z_1(\beta)}{V_0}\right) \quad [\mathrm{kJ/mol}],
+  \label{eq:z1_def}
+\end{equation}
+where $V_0 = 1\,\mathrm{m}^3$ is the standard reference volume used to render the logarithm argument dimensionless. Because a hydrate cavity has accessible volume of order $10^{-29}\,\mathrm{m}^3$, $\fcfg_1(T)$ is positive and of order $+110\text{--}+135\,\mathrm{kJ/mol}$ at $250\text{--}273\,\mathrm{K}$; this reference-volume offset cancels identically against $\mu^{\mathrm{cfg}}$ in the grand partition function below. Here $w(\vc{r}, \vc{\Omega})$ denotes the host--guest interaction energy as a function of center-of-mass position $\vc{r}$ (relative to the cage center) and orientation $\vc{\Omega}$. The Langmuir adsorption constant follows directly as $C_c(T) = Z_1(\beta) / (\kB T)$ $[\mathrm{Pa}^{-1}]$.
+
+Analogously, for $n$ identical monatomic (spherical) guest molecules occupying a single cage, the configurational partition function and free energy incorporate the indistinguishability factor $1/n!$:
+\begin{equation}
+  Z_n(\beta) = \frac{1}{n!} \int_{V_{\mathrm{cage}}^n}
+  \exp\!\left( -\beta \sum_{i=1}^n w_1(\vc{r}_i) - \beta \sum_{1 \le i < j \le n} u(|\vc{r}_i - \vc{r}_j|) \right)
+  d\vc{r}_1 \cdots d\vc{r}_n \quad [\mathrm{m}^{3n}],
+  \label{eq:zn_def}
+\end{equation}
+\begin{equation}
+  \fcfg_n(T) = -\frac{1}{\beta} \ln\!\left(\frac{Z_n(\beta)}{V_0^n}\right) \quad [\mathrm{kJ/mol}],
+  \label{eq:fn_def}
+\end{equation}
+where $w_1(\vc{r})$ is the 1-body guest--host interaction energy and $u(r)$ is the guest--guest pair Lennard-Jones (LJ) potential. For heteronuclear double occupancy ($A + B$), the symmetry factor $1/n!$ is replaced by $1$.
+
+Defining the molar configurational chemical potential corresponding to gas fugacity $f_{\mathrm{gas}}$ $[\mathrm{Pa}]$ as $\mu^{\mathrm{cfg}}(T, f_{\mathrm{gas}}) = -RT \ln\!\left[\kB T / (f_{\mathrm{gas}} V_0)\right]$ $[\mathrm{kJ/mol}]$ (where $\kB T / f_{\mathrm{gas}}$ is the ideal-gas volume per molecule in $\mathrm{m}^3$ and $RT = N_{\mathrm{A}} \kB T$ converts to molar units), the dimensionless Boltzmann argument $\beta\bigl(n\mu^{\mathrm{cfg}} - \fcfg_n(T)\bigr) = \ln\!\left[Z_n(\beta) (f_{\mathrm{gas}} / \kB T)^n\right]$ is independent of $V_0$, and the cage grand partition function $\Xi_c$, grand potential per cage $\omega_c$, occupancy probability $p_n$, and mean occupancy $\langle n \rangle_c$ take the unified form without requiring any rotational symmetry corrections:
+\begin{equation}
+  \Xi_c(T, \mu^{\mathrm{cfg}}) = 1 + \sum_{n=1}^{n_{\max}} \exp\!\left[ \beta \bigl( n \mu^{\mathrm{cfg}} - \fcfg_n(T) \bigr) \right],
+  \qquad
+  \omega_c = -\frac{1}{\beta}\ln \Xi_c,
+  \qquad
+  \langle n \rangle_c = \sum_{n=1}^{n_{\max}} n \, p_n.
+  \label{eq:grand_partition}
+\end{equation}
+This convention matches standard spherical LJD formulations and eliminates implementation errors caused by mismatched rotational symmetry numbers $\sigma_{\mathrm{rot}}$ between the gas and cage phases.
+
+\subsection{Temperature-Independent 1D Density of States $g(w)$ and Limitations of Direct 6D Grids}
+\label{subsec:legacy}
+
+Because the Boltzmann integrand in Eq.~\eqref{eq:z1_def} depends only on the interaction energy $w$, we may define the temperature-independent 1D configurational density of states (energy histogram):
+\begin{equation}
+  g(w) = \int_{V_{\mathrm{cage}}} \left\langle \delta\!\left( w - w(\vc{r}, \vc{\Omega}) \right) \right\rangle_{\vc{\Omega}} d\vc{r}
+  \quad [\mathrm{m}^3 / (\mathrm{kJ/mol})].
+  \label{eq:dos_def}
+\end{equation}
+Once discretized on energy bins $\{w_b, g_b\}$ of width $\Delta w$ (default $\Delta w = 0.05\,\mathrm{kJ/mol}$ over a $100\,\mathrm{kJ/mol}$ window above $w_{\min}$, keeping bin-discretization error $O(\beta^2 \Delta w^2 / 24) < 10^{-4}\,\mathrm{kJ/mol}$ at $T \ge 150\,\mathrm{K}$) and stored, the configurational free energy, mean interaction energy $\langle w \rangle(T)$, and configurational constant-volume heat capacity $C_{v,\mathrm{cfg}}(T)$ across any temperature $T$ within the sampled energy window are obtained in under 1~ms via numerically stable log-sum-exp evaluation:
+\begin{equation}
+  \ln Z_1(\beta) = \ln \sum_b g_b e^{-\beta w_b}
+  = t_{\max} + \ln \sum_b \exp\!\left( \ln g_b - \beta w_b - t_{\max} \right),
+  \quad t_{\max} = \max_b (\ln g_b - \beta w_b),
+  \label{eq:logsumexp}
+\end{equation}
+\begin{equation}
+  p_b(\beta) = \frac{g_b e^{-\beta w_b}}{Z_1(\beta)}, \qquad
+  \langle w \rangle(T) = \sum_b p_b w_b, \qquad
+  C_{v,\mathrm{cfg}}(T) = \frac{\langle w^2 \rangle - \langle w \rangle^2}{R T^2}.
+  \label{eq:thermo_moments}
+\end{equation}
+
+Constructing $g(w)$ via naive direct 6D grid quadrature (uniform spatial grid, exhaustive Euler-angle scan, and direct water pair sums), however, suffers from four critical shortcomings (Table~\ref{tab:legacy_vs_new}):
+\begin{enumerate}
+  \item \textbf{Combinatorial explosion and polar clustering of Euler-angle grids}: Dividing Euler angles $(\theta, \phi, \psi)$ into, e.g., $40 \times 80 \times 80$ points requires $256{,}000$ direct pair evaluations per spatial grid point ($h = 0.20\,\text{\AA}$). With $\sim 10^3$ active spatial voxels in a 16-hedron, the total number of configurations reaches several hundred million, while uniform $\theta$ spacing severely oversamples the poles ($\theta \approx 0, \pi$).
+  \item \textbf{Missing values in tight cages due to sign truncation}: Restricting exploration to $w_{\min} < 0$ and discarding configurations with $w \ge 0$ produces empty histograms (zero entries) in sterically repulsive small cages (e.g., $\mathrm{Br_2}$ or tetrahydrofuran [THF] in $5^{12}$), preventing evaluation of $\fcfg_{12}(T)$ needed for phase diagrams.
+  \item \textbf{Systematic errors from finite-box electrostatics and single proton snapshots}: Naive finite-box Coulomb sums (without Ewald summation or long-range corrections) introduce artificial cubic anisotropy along box corners. Moreover, for polar and multipolar guests, a single proton-configuration snapshot can deviate from the ensemble average by up to $0.6\text{--}1.9\,\mathrm{kJ/mol}$ (Section~\ref{subsec:exp_c}).
+  \item \textbf{Intractability for multiple occupancy}: An $n$-guest configurational integral is $3n$-dimensional (12D for $n=4$, 18D for $n=6$), rendering direct grid quadrature infeasible due to the curse of dimensionality.
+\end{enumerate}
+
+\begin{table}[t]
+  \centering
+  \caption{Algorithmic comparison between naive direct 6D grid quadrature and the proposed framework.}
+  \label{tab:legacy_vs_new}
+  \small
+  \begin{tabular}{@{} >{\raggedright\arraybackslash}p{3.0cm} >{\raggedright\arraybackslash}p{5.5cm} >{\raggedright\arraybackslash}p{6.5cm} @{}}
+    \toprule
+    Component & Direct 6D grid quadrature & Proposed framework \\
+    \midrule
+    Potential evaluation & Per-configuration direct sum $O(N_{\mathrm{site}} N_{\mathrm{water}})$ & Guest-independent 3D field decomposition + smooth-transformed tricubic B-spline $O(N_{\mathrm{site}})$ \\
+    Long-range interactions & Finite-box direct sum (no Ewald, no long-range correction) & 3D periodic Ewald summation + continuum long-range correction (LRC) \\
+    Cage boundary & Local search truncated at $w_{\min} < 0$ (tight cages fail) & Polyhedral convex hull of cage-wall oxygens (retains $w \ge 0$, exact for non-spherical cages) \\
+    Spatial / orientational integration & Uniform grid + exhaustive Euler scan ($2.56 \times 10^5$ orientations/point) & Uniform $SO(3)/S^2$ sampling + randomized Sobol QMC + separated-pilot two-stage stratification \\
+    Uncertainty estimate & None (deterministic coarse grid) & Standard error ($\mathrm{SE}$) from $R$ independent replicates \\
+    Proton disorder & Single snapshot & Arbitrary $M$-cage ensemble average (annealed and quenched) and variance via GenIce2 \\
+    Supported structures & Fixed cage coordinate files & Automated generation of CS-I, CS-II, TS-I, hexagonal structure~I (HS-I), and sH \\
+    Multiple occupancy & Unsupported ($n=1$ only) & 3D fast Fourier transform (FFT, $n=2$ noise-free; $n=3$ deterministic reference) / importance-sampling histograms ($g_n$) / sequential importance sampling + Markov chain Monte Carlo ($n = 1 \dots n_{\max}$) \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+%======================================================================
+\section{Proposed Algorithms and Architecture}
+\label{sec:methods}
+%======================================================================
+
+Figure~\ref{fig:arch} illustrates the overall architecture. First, a depolarized periodic proton-disordered TIP4P/Ice hydrate supercell is generated with GenIce2~\citep{Matsumoto2018}, and the target cage is shifted to the origin. Next, guest-independent 3D host potential fields are precomputed once and optionally stored on disk. All subsequent single-occupancy 6D QMC integrations and monatomic multiple-occupancy solvers share this identical precomputed field.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.98\textwidth]{fig1_architecture.pdf}
+  \caption{Overall architecture of the proposed framework. Guest-independent 3D potential fields ($s_{12}, s_6, \Phi_{\mathrm{elec}}$) are built once from a periodic TIP4P/Ice hydrate supercell generated by GenIce2 and reused across single-occupancy (stratified 6D Sobol QMC) and multiple-occupancy (3D FFT convolution, importance-sampling histograms [IS-Histo], and sequential importance sampling [SIS] with Markov chain Monte Carlo [MCMC]) solvers.}
+  \label{fig:arch}
+\end{figure}
+
+\subsection{Guest-Independent 3D Potential-Field Decomposition}
+\label{subsec:field}
+
+Candidate guest screening and multicomponent phase-diagram calculations require evaluating dozens of guest species or force-field variants inside the same water cages. We therefore factor out the host water contribution completely and precompute it once on a 3D grid.
+
+\subsubsection{Exact Factorization and Smooth Effective-Distance Transformation}
+In standard rigid water models such as TIP4P/Ice~\citep{Abascal2005}, Lennard-Jones interactions act exclusively on a single water site type: oxygen (O). Consequently, for \textbf{any} pair-specific combining rule determining $(\sigma_{a\mathrm{O}}, \varepsilon_{a\mathrm{O}})$—whether Lorentz--Berthelot ($\sigma_{a\mathrm{O}} = (\sigma_a + \sigma_{\mathrm{OO}})/2$, $\varepsilon_{a\mathrm{O}} = \sqrt{\varepsilon_a \varepsilon_{\mathrm{OO}}}$), OPLS geometric mean ($\sigma_{a\mathrm{O}} = \sqrt{\sigma_a \sigma_{\mathrm{OO}}}$), or custom cross-parameters—the total interaction energy of any rigid multisite guest molecule (including massless virtual charge sites) factorizes identically into a linear combination of guest-specific coefficients $(c_{12,a}, c_{6,a}, q_a)$ and three purely host-dependent 3D scalar fields $(\Phi_{12}, \Phi_6, \Phi_{\mathrm{elec}})$:
+\begin{equation}
+  w(\vc{r}, \vc{\Omega}) = \sum_{a \in \mathrm{guest}}
+  \left[
+    c_{12,a}\,\Phi_{12}(\vc{r}_a)
+    - c_{6,a}\,\Phi_{6}(\vc{r}_a)
+    + q_a\,\Phi_{\mathrm{elec}}(\vc{r}_a)
+  \right],
+  \label{eq:field_decomp}
+\end{equation}
+where $c_{12,a} = 4\varepsilon_{a\mathrm{O}}\sigma_{a\mathrm{O}}^{12}$, $c_{6,a} = 4\varepsilon_{a\mathrm{O}}\sigma_{a\mathrm{O}}^{6}$, and the LJ basis fields including the continuum long-range correction (LRC) are
+\begin{equation}
+  \Phi_{m}(\vc{r}) = \sum_{|\vc{r}_{\mathrm{O},j}| \le R_{\mathrm{LJ}}} |\vc{r} - \vc{r}_{\mathrm{O},j}|^{-m}
+  + \frac{4\pi \rho_{\mathrm{O}}}{(m - 3) R_{\mathrm{LJ}}^{m-3}}
+  \qquad (m \in \{12, 6\}),
+  \label{eq:phi_lrc}
+\end{equation}
+with water-oxygen number density $\rho_{\mathrm{O}}$ and default cutoff $R_{\mathrm{LJ}} = 15.0\,\text{\AA}$. Unlike conventional guest-atom-specific 3D grids used in zeolite/MOF simulations~\citep{June1990,Dubbeldam2016}, Eq.~\eqref{eq:field_decomp} allows any new guest molecule, force-field parameterization, or combining rule to be evaluated immediately from a single precomputed field. (For consistency across benchmarks, all guests in Section~\ref{sec:benchmarks} use Lorentz--Berthelot combining rules with TIP4P/Ice; \code{vdwp.cage} v0.3.1 natively supports both Lorentz--Berthelot and geometric-mean combining rules.)
+
+To accelerate the millions of energy evaluations required during 6D integration, we precompute the three host-only scalar fields $\Phi_{12}(\vc{r})$, $\Phi_6(\vc{r})$, and $\Phi_{\mathrm{elec}}(\vc{r})$ once on a uniform 3D Cartesian grid $[-L, L]^3$ of spacing $h$ enclosing the cage cavity. For any trial guest pose $(\vc{r}, \vc{\Omega})$, the field values at each off-grid guest-site coordinate $\vc{r}_a$ are obtained by local tricubic B-spline interpolation on this grid rather than summing over all $N_{\mathrm{water}}$ host molecules. Because each tricubic B-spline lookup accesses only the $4^3$ surrounding grid points in $O(1)$ time, the per-configuration cost drops from $O(N_{\mathrm{site}} N_{\mathrm{water}})$ to $O(N_{\mathrm{site}})$ independent of the supercell size or Ewald cutoff.
+
+However, a crucial numerical subtlety arises when applying tricubic B-splines directly to $\Phi_{12}$ and $\Phi_6$. Near cage-wall oxygens, $\Phi_{12}(\vc{r})$ diverges steeply as $|\vc{r}-\vc{r}_{\mathrm{O}}|^{-12}$. Applying a global tricubic B-spline prefilter directly to raw $\Phi_{12}$ and $\Phi_6$ grids propagates huge wall values into the global spline coefficients (Runge/Gibbs ringing), corrupting interpolated energies deep inside the cavity by several orders of magnitude (verified in Section~\ref{subsec:exp_a}). To eliminate this instability, we transform the LJ basis fields into smooth effective-distance representations prior to spline filtering:
+\begin{equation}
+  s_{12}(\vc{r}) = \Phi_{12}(\vc{r})^{-1/12}, \qquad s_6(\vc{r}) = \Phi_6(\vc{r})^{-1/6}.
+  \label{eq:smooth_transform}
+\end{equation}
+As $\vc{r} \to \vc{r}_{\mathrm{O},j}$, $s_{12}(\vc{r}) \approx |\vc{r} - \vc{r}_{\mathrm{O},j}|$ is regularized to a smooth linear function. Prefiltering $s_{12}$ and $s_6$ once and inverting via $\Phi_{12} = s_{12}^{-12}$ and $\Phi_6 = s_6^{-6}$ during lookup restores theoretical $O(h^4)$ convergence and achieves $\sim 10^{-4}\,\mathrm{kJ/mol}$ accuracy. Furthermore, LJ-active sites ($\varepsilon_a > 0$) and charged sites ($q_a \neq 0$) are evaluated separately so that uncharged sites skip $\Phi_{\mathrm{elec}}$ and virtual charge sites skip $s_{12}, s_6$.
+
+\subsubsection{3D Periodic Ewald Summation with Separable Reciprocal-Space Evaluation}
+The electrostatic potential field $\Phi_{\mathrm{elec}}(\vc{r})$ is evaluated rigorously over all periodic water charges (H1, H2, and M sites) via 3D Ewald summation:
+\begin{equation}
+  \Phi_{\mathrm{elec}}(\vc{r}) = k_e \sum_{j}' q_j \frac{\operatorname{erfc}(\alpha |\vc{r}-\vc{r}_j|)}{|\vc{r}-\vc{r}_j|}
+  + \frac{4\pi k_e}{V_{\mathrm{cell}}} \sum_{\vc{k} \neq \vc{0}}
+  \frac{e^{-|\vc{k}|^2 / (4\alpha^2)}}{|\vc{k}|^2}
+  \operatorname{Re}\!\left[ S(\vc{k})\, e^{i \vc{k}\cdot\vc{r}} \right],
+  \label{eq:ewald}
+\end{equation}
+where $S(\vc{k}) = \sum_{j \in \mathrm{cell}} q_j e^{-i \vc{k}\cdot\vc{r}_j}$ is the unit-cell structure factor and $k_e = 1389.354576\,\mathrm{kJ}\cdot\text{\AA}/(\mathrm{mol}\cdot e^2)$. To guarantee a real-space truncation error $\operatorname{erfc}(\alpha r) < 10^{-9}$ even at the farthest corner of the cubic grid $[-L, L]^3$ (distance $\sqrt{3}L$ from the origin), the real-space neighbor radius is set to
+\begin{equation}
+  R_{\mathrm{real}} = \max\!\left( R_{\mathrm{LJ}},\; \sqrt{3}\,L + \frac{4.4}{\alpha} \right).
+  \label{eq:ewald_rcut}
+\end{equation}
+In reciprocal space, the phase factor on a Cartesian grid separates into 1D factors $e^{i(k_x x + k_y y + k_z z)} = e^{i k_x x} e^{i k_y y} e^{i k_z z}$, allowing each $x$-slice to be accumulated via a single complex matrix--matrix multiplication $(E_y \odot \vc{c}_x) E_z^{\top}$ using optimized Basic Linear Algebra Subprograms (BLAS) routines. This reduces complex exponential evaluations from $O(N^3 N_k)$ to $O(N N_k)$ and keeps reciprocal-space construction faster than the real-space sum.
+
+\subsubsection{Single-Cage Integration Domain (Polyhedral Wall Convex-Hull Mask)}
+With the coordinate origin $\vc{r} = \vc{0}$ placed at the center of the target cage, the corners of the cubic grid $[-L, L]^3$ reach distance $\sqrt{3}L$ from the cage center and protrude past the water wall into neighboring cages. Without a strict single-cage mask, corner spillover causes catastrophic errors—for example, $-40.5\,\mathrm{kJ/mol}$ for $\mathrm{CH_4+CH_4}$ in CS-II $5^{12}6^4$ (Section~\ref{subsec:exp_a}). Conversely, a naive inscribed sphere $|\vc{r}| \le R_{\mathrm{min,wall}} - 0.60\,\text{\AA}$ suffices for nearly spherical cages (CS-II $5^{12}$ and $5^{12}6^4$) but clips the elongated equatorial or axial lobes of non-spherical cavities such as sH $5^{12}6^8$ ($r_{\mathrm{wall}} \in [4.74, 6.64]\,\text{\AA}$) or oblate $5^{12}6^2$ cages.
+
+Because every clathrate hydrate cavity is a convex polyhedron formed by $Z_{\mathrm{wall}}$ nearest water oxygens ($Z_{\mathrm{wall}} \in \{20, 24, 26, 28, 36\}$ for 12-, 14-, 15-, 16-, and 20-hedra, separated from the next oxygen shell by a clean gap of $0.87\text{--}2.59\,\text{\AA}$ across all five supported structures), we define the exact single-cage integration domain as the \textbf{polyhedral convex hull} of those $Z_{\mathrm{wall}}$ wall oxygens:
+\begin{equation}
+  V_{\mathrm{cage}} = \left\{ \vc{r} \in [-L, L]^3 \;:\; \vc{A}_{\mathrm{hull}}\,\vc{r} + \vc{b}_{\mathrm{hull}} \le \vc{0} \right\},
+  \label{eq:hull_mask}
+\end{equation}
+where $(\vc{A}_{\mathrm{hull}}, \vc{b}_{\mathrm{hull}})$ are the $36\text{--}68$ outward face-normal inequalities of the convex hull, and the default grid half-width $L = \max(R_{\mathrm{min,wall}} - 0.55\,\text{\AA},\; \max_{j \in \mathrm{wall}}\|\vc{r}_{\mathrm{O},j}\|_\infty - 0.50\,\text{\AA})$ (rounded to $h$) automatically encloses the full anisotropic cavity. Verified across all 11 cage types in CS-I, CS-II, TS-I, HS-I, and sH, Eq.~\eqref{eq:hull_mask} encloses zero neighboring cage centers and agrees to all 9 significant digits with radical (Laguerre) Voronoi tessellation on sH $5^{12}6^8$ while requiring only a microsecond matrix--vector check per batch. Points outside $V_{\mathrm{cage}}$ are assigned $w = +\infty$.
+
+\subsection{Randomized Quasi-Monte Carlo and Two-Stage Adaptive Stratified Integration}
+\label{subsec:qmc}
+
+For bulky, asymmetric polar guests such as THF or $\mathrm{CH_3Br}$, thermodynamically relevant configurations are sharply localized within a tiny fraction of 6D configuration space. Moreover, because the local electric field varies substantially across proton configurations, integrating a single cage in seconds is essential to enable multi-cage ensemble averaging. For the $d \in \{3, 5, 6\}$ configurational integral (3 translational plus 0, 2, or 3 orientational degrees of freedom for monatomic, linear, or nonlinear guests), we combine four techniques:
+
+\begin{itemize}
+  \item \textbf{Pole-free uniform orientation sampling}: From uniform variables $\vc{u} \in [0, 1)^d$, linear molecules are mapped uniformly onto $S^2$ via $\cos\theta = 2u_4 - 1$ and $\phi = 2\pi u_5$. Nonlinear rigid bodies are mapped uniformly onto $SO(3)$ via Shoemake's unit-quaternion construction~\citep{Shoemake1992},
+  \begin{equation}
+    \vc{q} = \left(\sqrt{1-u_4}\sin(2\pi u_5),\; \sqrt{1-u_4}\cos(2\pi u_5),\; \sqrt{u_4}\sin(2\pi u_6),\; \sqrt{u_4}\cos(2\pi u_6)\right),
+  \end{equation}
+  eliminating the polar clustering inherent to Euler-angle grids.
+  \item \textbf{Randomized quasi-Monte Carlo for rapid convergence and error bars}: Standard pseudo-random MC converges only as $O(N^{-1/2})$ due to random clustering and gaps in 6D space. Low-discrepancy Sobol sequences fill configuration space much more uniformly, improving convergence toward $O(N^{-1})$. Because a bare Sobol sequence is deterministic and provides no statistical error bar, we apply $R$ independent Owen scramblings~\citep{Owen1995} (default $R = 8$), randomly permuting binary digits while preserving low-discrepancy stratification. Furthermore, across a coarse voxel partition $\{V_v\}_{v=1}^{N_{\mathrm{vox}}}$ ($8^3$ subdivisions covering $|\vc{r}| \le r_{\mathrm{samp}}$), each voxel receives an independent Cranley--Patterson random shift $\vc{u}' = (\vc{u} + \vc{\Delta}_v) \bmod 1$ with $\vc{\Delta}_v \in [0, 1)^d$~\citep{Cranley1976}. This decorrelates voxels while preserving intra-voxel uniformity, yielding unbiased estimates and rigorous standard errors ($\mathrm{SE}$) from the $R$ independent replicates.
+  \item \textbf{Separated-pilot two-stage adaptive stratification with strictly zero selection bias}:
+  In Stage~1 (exploratory pilot), every voxel is scanned with a dedicated pilot pass (default 2 replicates $\times 2^{m_1}$ points/voxel, $m_1 = 6$, using an independent pilot seed) solely to estimate each voxel's minimum energy $w_{\min}^{(1)}(v)$ and the global minimum $w_{\mathrm{gmin}}$, partitioning voxels into an active set $\mathcal{A}$ and inactive complement $\mathcal{A}^c$:
+  \begin{equation}
+    \mathcal{A} = \left\{ v : w_{\min}^{(1)}(v) \le w_{\mathrm{gmin}} + \Delta w_{\mathrm{act}} \right\}
+    \qquad (\text{default } \Delta w_{\mathrm{act}} = 25.0\,\mathrm{kJ/mol}).
+  \end{equation}
+  \textbf{All pilot evaluations are discarded from the final estimator.} In Stage~2 (production), using $R$ statistically independent production seeds, \emph{both} $\mathcal{A}$ (at high density $2^{m_2}$ points/voxel, chosen automatically to meet $N_{\mathrm{target}} = 2^{20}$) and $\mathcal{A}^c$ (at coarse density $2^{m_{\mathrm{inact}}}$, default $m_{\mathrm{inact}} = 5$, 32 points/voxel) are evaluated and combined with exact volume weights $V_{\mathrm{vox}} / 2^{m_2}$ and $V_{\mathrm{vox}} / 2^{m_{\mathrm{inact}}}$ to assemble $g_1(w)$. Because the stratum partition $(\mathcal{A}, \mathcal{A}^c)$ is completely independent of every production sample in both $\mathcal{A}$ and $\mathcal{A}^c$, the estimator $\hat{Z}_1(\beta)$ has \textbf{mathematically zero selection bias at all temperatures} (unlike schemes that reuse Stage~1 samples on $\mathcal{A}^c$). Variance remains tightly controlled whenever $\mathcal{A}^c$ contributes negligibly to $Z_1(\beta)$—which holds for $T \lesssim 350\,\mathrm{K}$ at default $\Delta w_{\mathrm{act}} = 25\,\mathrm{kJ/mol}$ (for higher temperatures, $\Delta w_{\mathrm{act}}$ and the $100\,\mathrm{kJ/mol}$ histogram window can be widened accordingly). Retaining configurations with $w \ge 0$ guarantees complete coverage even in sterically repulsive $5^{12}$ cages. Note that $R = 8$ replicates provide 7 degrees of freedom for $\mathrm{SE}$ estimation; we verify $R = 8$ vs.\ $R = 32$ reliability in Section~\ref{subsec:exp_b}.
+  \item \textbf{Proton-disorder ensemble synthesis (annealed vs.\ quenched averaging)}: Averaging histograms $\{g^{(m)}(w)\}_{m=1}^M$ from $M$ independent proton-disordered cages on a shared energy grid yields the \emph{annealed} partition-function average $Z_{\mathrm{ann}}(\beta) = M^{-1}\sum_{m=1}^M Z^{(m)}(\beta)$ and $\fcfg_{\mathrm{ann}} = -\beta^{-1}\ln(Z_{\mathrm{ann}}/V_0)$, alongside the \emph{quenched} free-energy mean $\fcfg_{\mathrm{quench}} = M^{-1}\sum_{m=1}^M \fcfg_{(m)}$ and the physical cage-to-cage standard deviation $\sigma_{\mathrm{cage}}$. In real hydrates where protons are frozen at cryogenic or ambient temperatures (quenched disorder), the thermodynamic grand potential per cage is the quenched average $\bar{\omega}_c = M^{-1}\sum_{m=1}^M \omega_c^{(m)}$, which approaches the annealed average in the low-occupancy limit ($\theta \ll 1$, where $\ln(1+Z^{(m)}f/\kB T) \approx Z^{(m)}f/\kB T$) and the quenched average $\fcfg_{\mathrm{quench}}$ in the saturated limit ($\theta \to 1$). Both estimators are reported and compared in Section~\ref{subsec:exp_c}.
+\end{itemize}
+
+\subsection{Three Complementary Solvers for Monatomic Multiple Occupancy}
+\label{subsec:multi}
+
+Under high pressure, monatomic or quasi-spherical guests such as $\mathrm{H_2}$, $\mathrm{Ar}$, $\mathrm{Ne}$, or $\mathrm{CH_4 + H_2}$ mixtures can occupy a single cage with $n = 2\text{--}6$ molecules, where strong guest--guest excluded-volume repulsion competes with cage-wall attraction. Reconstructing $w_1(\vc{r})$ instantaneously from the precomputed 3D field (with $w_1 = +\infty$ outside the polyhedral cavity $V_{\mathrm{cage}}$), we solve Eq.~\eqref{eq:zn_def} without recomputing a single host pair sum via three complementary methods.
+
+\subsubsection{Method 1: Deterministic 3D FFT Convolution ($n=2$, Homonuclear $A+A$ and Heteronuclear $A+B$)}
+For two guests ($n=2$), the 6D configurational integral reduces to an inner product involving a 3D spatial convolution of the 1-body Boltzmann weights $\rho_A(\vc{r}) = e^{-\beta (w_A(\vc{r}) - w_{A,\min})}$ with the 2-body Boltzmann kernel $K_{AB,\beta}(\Delta\vc{r}) = e^{-\beta (u_{AB}(|\Delta\vc{r}|) - u_{\min})}$ (zero at $\Delta\vc{r} = \vc{0}$):
+\begin{equation}
+  Z_{AB}(\beta) = \frac{e^{-\beta(w_{A,\min}+w_{B,\min}+u_{\min})}}{s_{\mathrm{sym}}}
+  \int \rho_B(\vc{r}_2) \, (\rho_A * K_{AB,\beta})(\vc{r}_2) \, d\vc{r}_2,
+  \label{eq:fft_conv}
+\end{equation}
+where $s_{\mathrm{sym}} = 2$ ($A=B$) or $1$ ($A \neq B$). Evaluating the discrete convolution on an $N^3$ grid with real-to-complex FFTs zero-padded to $N_{\mathrm{pad}} \ge 2N - 1$ completely eliminates circular aliasing, reduces complexity from $O(N^6)$ to $O(N^3 \log N)$, and produces a deterministic solution with zero sampling noise.
+
+A key mathematical property of this solver is \textbf{spectral (super-algebraic to exponential) convergence} with grid spacing $h$. As $\vc{r}$ approaches the cage wall inside $V_{\mathrm{cage}}$, $w_1(\vc{r}) \to +\infty$, causing $\rho(\vc{r})$ and all of its high-order derivatives to decay rapidly to zero toward the boundary. Consequently, boundary derivative terms in the Euler--Maclaurin formula effectively vanish, and the 3D trapezoidal rule (grid sum) for the smooth (real-analytic) integrand exhibits super-algebraic and exponential convergence beyond any algebraic order~\citep{Trefethen2014}. As an immediate byproduct, the normalized 2-body marginal spatial probability density
+\begin{equation}
+  p_B(\vc{r}_2) = \frac{\rho_B(\vc{r}_2)\,(\rho_A * K_{AB,\beta})(\vc{r}_2)}{\int \rho_B (\rho_A * K_{AB,\beta})\, d\vc{r}_2}
+  \label{eq:marginal_density}
+\end{equation}
+and the noise-free 2-body mean interaction energy $\langle W_2 \rangle = \langle w_A \rangle + \langle w_B \rangle + \langle u_{AB} \rangle$ are obtained at virtually zero extra cost.
+
+We note how direct 3D FFT convolution scales for $n \ge 3$: the interaction graph develops \textbf{closed cycles (loops)} while the \textbf{cage potential breaks translational invariance}. For $n=2$, the pair factor $K(\vc{r}_1 - \vc{r}_2)$ forms a single edge (a tree), reducing to one 3D convolution; for $n=3$, the triangle $K(\vc{r}_1-\vc{r}_2)K(\vc{r}_2-\vc{r}_3)K(\vc{r}_3-\vc{r}_1)$ introduces a loop. Fixing $n-2$ particles on $M_{\mathrm{in}}$ active grid points and integrating the remaining pair via FFT scales as $O(M_{\mathrm{in}}^{\,n-2} N^3 \log N) \sim O(N^{3(n-1)}\log N)$. While this diverges exponentially for $n \ge 4$, for $n = 3$ on a spectrally converged coarse grid ($h = 0.25\text{--}0.20\,\text{\AA}$, $M_{\mathrm{in}} \approx 4{,}300\text{--}8{,}300$), evaluating each inner pair integral via Parseval's theorem (requiring only a single forward real-to-complex FFT per $\vc{r}_1$) completes in $3.6\text{--}9.6\,\mathrm{s}$ and provides a non-circular, deterministic reference for validating our stochastic $n = 3$ solvers (Section~\ref{subsec:multi_bench}). For routine multi-temperature and $n \ge 3$ calculations, we employ the two importance-sampling solvers below.
+
+\subsubsection{Method 2: Importance-Sampling Histograms Using the 1-Body Field (IS-Histo, $n \ge 2$)}
+To generalize the temperature-independent 1D density of states $g(w)$ (Eq.~\eqref{eq:dos_def}) to $n \ge 2$ guests (homonuclear or multicomponent), we define the total $n$-body interaction energy
+\begin{equation}
+  W(\vc{r}_1, \dots, \vc{r}_n) = \sum_{i=1}^n w_1(\vc{r}_i) + \sum_{1 \le i < j \le n} u(|\vc{r}_i - \vc{r}_j|)
+  \label{eq:wn_total}
+\end{equation}
+and its temperature-independent 1D configurational density of states $g_n(W)$ (with $s_{\mathrm{sym}} = n!$ for identical guests or $\prod_s n_s!$ for mixtures):
+\begin{equation}
+  g_n(W) = \frac{1}{s_{\mathrm{sym}}} \int_{V_{\mathrm{cage}}^n}
+  \delta\!\left(W - W(\vc{r}_1, \dots, \vc{r}_n)\right)\, d\vc{r}_1 \cdots d\vc{r}_n
+  \qquad \bigl[\mathrm{m}^{3n}/(\mathrm{kJ/mol})\bigr].
+  \label{eq:gn_def}
+\end{equation}
+Discretizing $g_{n,b} = \int_{I_b} g_n(W)\,dW$ on bins $I_b = [W_b - \Delta W/2,\, W_b + \Delta W/2)$ (default $\Delta W = 0.05\,\mathrm{kJ/mol}$, energy window $120\,\mathrm{kJ/mol}$ above $W_{\min}$) once enables sub-millisecond evaluation across temperatures within the sampled energy range:
+\begin{equation}
+  Z_n(\beta) = \int g_n(W)\, e^{-\beta W}\, dW \approx \sum_b g_{n,b}\, e^{-\beta W_b},
+  \qquad
+  \fcfg_n(T) = -\frac{1}{\beta}\ln Z_n(\beta).
+  \label{eq:zn_laplace}
+\end{equation}
+
+Because naive uniform sampling for $n \ge 3$ suffers overwhelming wall and inter-guest overlap, we construct a piecewise-constant 1-body proposal distribution from the precomputed 3D field at a high reference temperature $T_0$ (default $600\,\mathrm{K}$, $\beta_0 = 1/(RT_0)$):
+\begin{equation}
+  q_0(\vc{r}) = \frac{e^{-\beta_0 w_1(\vc{r}_c)}}{Z_{\mathrm{prop}}}
+  \quad (\vc{r} \in \text{active cell } c),
+  \qquad
+  Z_{\mathrm{prop}} = h^3 \sum_{c \in \mathcal{C}_{\mathrm{act}}} e^{-\beta_0 w_1(\vc{r}_c)}
+  \quad [\mathrm{m}^3],
+  \label{eq:q0_prop}
+\end{equation}
+where $\mathcal{C}_{\mathrm{act}} = \{c : w_1(\vc{r}_c) \le w_{\min} + 40\,\mathrm{kJ/mol}\}$ denotes active cells inside the polyhedral cavity $V_{\mathrm{cage}}$. Each sample $m \in \{1, \dots, N_{\mathrm{samp}}\}$ per replicate is generated as follows:
+\begin{enumerate}
+  \item For each particle $i = 1, \dots, n$, draw an active cell $c_i$ independently with probability $P(c) = h^3 e^{-\beta_0 w_1(\vc{r}_c)} / Z_{\mathrm{prop}}$ via binary search on the cumulative distribution, and add uniform sub-voxel jitter $\vc{\delta}_i \in [-h/2, h/2)^3$ to obtain continuous coordinates $\vc{r}_i^{(m)} = \vc{r}_{c_i} + \vc{\delta}_i$. The exact joint proposal density in continuous space is $Q_0(\vc{r}_{1:n}^{(m)}) = \prod_{i=1}^n q_0(\vc{r}_i^{(m)})$.
+  \item Evaluate $w_1(\vc{r}_i^{(m)})$ via tricubic B-spline interpolation and exact LJ pair energies $u(|\vc{r}_i^{(m)} - \vc{r}_j^{(m)}|)$ to obtain $W^{(m)}$ (Eq.~\eqref{eq:wn_total}).
+  \item Accumulate each sample into its energy bin $b$ with the exact inverse-probability weight $\tilde{\omega}^{(m)} = \bigl[s_{\mathrm{sym}}\, N_{\mathrm{samp}}\, Q_0(\vc{r}_{1:n}^{(m)})\bigr]^{-1}$:
+  \begin{equation}
+    \hat{g}_{n,b} = \sum_{m=1}^{N_{\mathrm{samp}}} \tilde{\omega}^{(m)}\, \mathbf{1}_{I_b}\!\bigl(W^{(m)}\bigr),
+    \qquad
+    \ln \tilde{\omega}^{(m)} = \sum_{i=1}^n \ln Z_{\mathrm{prop},i} - \ln s_{\mathrm{sym}} - \ln N_{\mathrm{samp}}
+    + \beta_0 \sum_{i=1}^n w_1(\vc{r}_{c_i}^{(m)}).
+    \label{eq:is_logw}
+  \end{equation}
+\end{enumerate}
+The expectation satisfies $\mathbb{E}_{Q_0}[\hat{g}_{n,b}] = s_{\mathrm{sym}}^{-1}\int_{\mathcal{S}^n} \bigl(\mathbf{1}_{I_b}(W)/Q_0\bigr)\, Q_0\, d\vc{r}_{1:n} = g_{n,b}$ on the proposal support $\mathcal{S} = \bigcup_{c \in \mathcal{C}_{\mathrm{act}}} \text{cell } c$, so \textbf{all dependence on the sampling temperature $T_0$ cancels identically} (unbiased provided configurations outside the $w_1 \le w_{\min} + 40\,\mathrm{kJ/mol}$ active support contribute negligibly, which is easily verified by widening the window in crowded cages). Because configurational volumes for $n=4$ are of order $[\mathrm{m}^{12}] \sim 10^{-120}$ and would underflow IEEE-754 floating-point arithmetic, weights are accumulated in shifted log space around $\ell_{\max} = \max_m \ln\tilde{\omega}^{(m)}$ to store $\ln \hat{g}_{n,b} = \ell_{\max} + \ln\sum_{m\in b}\exp(\ln\tilde{\omega}^{(m)} - \ell_{\max})$. Running $R$ independent replicates provides immediate $\fcfg_n(T)$ and $\mathrm{SE}$ across temperatures via Eq.~\eqref{eq:zn_laplace}.
+
+\subsubsection{Method 3: Sequential Importance Sampling Guided by the 1-Body Field with MCMC (SIS, $n = 1 \to n_{\max}$)}
+At high loadings ($n = 4, 5, 6$) or cryogenic temperatures ($T \ll T_0$), simultaneous independent proposals in IS-Histo incur high pair-overlap rejection and weight variance. We therefore employ Sequential Importance Sampling (SIS) to construct the ladder $Z_1 \to Z_2 \to \dots \to Z_{n_{\max}}$ one particle at a time. Given an equilibrated $(k-1)$-particle ensemble $\{\vc{R}^{(m)}_{1:k-1}\}_{m=1}^{N_{\mathrm{part}}}$, proposing the $k$-th particle from the 1-body field distribution $q_0(\vc{r})$ yields an unbiased estimator of the ratio $Z_k / Z_{k-1}$ as the sample mean $\widehat{Z_k / Z_{k-1}} = N_{\mathrm{part}}^{-1}\sum_{m=1}^{N_{\mathrm{part}}} \alpha_k^{(m)}$ of the incremental weights
+\begin{equation}
+  \alpha_k^{(m)} = \frac{Z_{\mathrm{prop}}}{k}\, \exp\!\left[ \beta_0 w_1(\vc{r}_{\mathrm{cell}}^{(m)}) - \beta \bigl( w_1(\vc{r}_k^{(m)}) + \sum_{j=1}^{k-1} u(|\vc{r}_k^{(m)} - \vc{r}_j^{(m)}|) \bigr) \right].
+  \label{eq:sis_inc}
+\end{equation}
+At each step, we monitor the effective sample size ratio $\mathrm{ESS} = (\sum \bar{w}_m^2)^{-1}/N_{\mathrm{part}}$, perform low-variance systematic resampling, and immediately apply vectorized Metropolis Markov chain Monte Carlo (MCMC) moves (default 6--8 sweeps, confined to $V_{\mathrm{cage}}$ via Eq.~\eqref{eq:hull_mask}) on the precomputed 3D field to rejuvenate ensemble diversity. A single run produces the full occupancy ladder $f_1, f_2, \dots, f_{n_{\max}}$ with replicate standard errors; as in any sequential importance sampler, when $\mathrm{ESS} < 1\%$ indicates severe weight degeneracy, replicate $\mathrm{SE}$ can underestimate true uncertainty and either $N_{\mathrm{part}}$/MCMC sweeps should be increased or 3D FFT should be used ($n=2$).
+
+%======================================================================
+\section{Validation and Quantitative Benchmarks}
+\label{sec:benchmarks}
+%======================================================================
+
+All benchmarks were executed as single-process runs on an Apple Silicon Mac using Python~3.14.3, NumPy~2.5.5, SciPy~1.18.1, and GenIce2~2.2.13.3.
+
+\subsection{3D Potential-Field Accuracy, High-Energy Regime, and Mask Ablation (Exp~A)}
+\label{subsec:exp_a}
+
+\paragraph{Ewald $\alpha$-invariance}
+Comparing the electrostatic grid of a TS-I 15-hedron ($5^{12}6^3$, $h=0.20\,\text{\AA}$) constructed with splitting parameters $\alpha = 0.32$ and $0.40\,\text{\AA}^{-1}$ yielded a spatial standard deviation (excluding constant offset) of $5.17\times 10^{-7}\,\mathrm{kJ/(mol}\cdot e)$ and a maximum deviation of $2.24\times 10^{-6}\,\mathrm{kJ/(mol}\cdot e)$, confirming that Eq.~\eqref{eq:ewald_rcut} guarantees accurate periodic electrostatics out to the farthest grid corners.
+
+\paragraph{Effective-distance transformation ($s_{12}, s_6$) ablation}
+Inside the TS-I 15-hedron, we compared interpolated energies against direct pair-plus-Ewald summation for four representative molecules: nonpolar monatomic ($\mathrm{CH_4}$), nonpolar linear ($\mathrm{Br_2}$), quadrupolar linear ($\mathrm{CO_2}$ EPM2~\citep{Harris1995}), and polar 5-site nonlinear ($\mathrm{CH_3Br}$ OPLS), across all three grid spacings $h \in \{0.20, 0.15, 0.10\}\,\text{\AA}$ over thermally accessible configurations with $w_{\mathrm{exact}} < +20\,\mathrm{kJ/mol}$ (Figure~\ref{fig:ablation}, Table~\ref{tab:ablation}).
+
+\begin{table}[t]
+  \centering
+  \caption{Exp~A: Root-mean-square (RMS) and maximum (in parentheses) energy errors $[\mathrm{kJ/mol}]$ vs.\ direct + Ewald summation in a TS-I 15-hedron for $w_{\mathrm{exact}} < +20\,\mathrm{kJ/mol}$ across all four guests and grid spacings.}
+  \label{tab:ablation}
+  \footnotesize
+  \setlength{\tabcolsep}{4.5pt}
+  \begin{tabular}{@{}llccc@{}}
+    \toprule
+    Spacing $h$ & Guest model & Proposed: smooth & Smooth transform & Raw (untransformed) \\
+    $[\text{\AA}]$ & ($N_{\mathrm{eval}}$) & + tricubic B-spline & + trilinear & + tricubic B-spline \\
+    \midrule
+    0.20 ($39^3$) & $\mathrm{CH_4}$ (478)       & $2.55\times 10^{-3}$ ($1.96\times 10^{-2}$) & $4.63\times 10^{-1}$ & $1.09\times 10^{11}$ \\
+                  & $\mathrm{Br_2}$ (117)       & $3.89\times 10^{-3}$ ($1.75\times 10^{-2}$) & $8.21\times 10^{-1}$ & $6.98\times 10^{10}$ \\
+                  & $\mathrm{CO_2}$ (EPM2, 271) & $4.25\times 10^{-3}$ ($2.25\times 10^{-2}$) & $5.85\times 10^{-1}$ & $1.91\times 10^{12}$ \\
+                  & $\mathrm{CH_3Br}$ (207)     & $7.38\times 10^{-3}$ ($7.85\times 10^{-2}$) & $5.18\times 10^{-1}$ & $4.66\times 10^{12}$ \\
+    \midrule
+    0.15 ($51^3$) & $\mathrm{CH_4}$ (478)       & $6.11\times 10^{-4}$ ($5.28\times 10^{-3}$) & $2.44\times 10^{-1}$ & $5.71\times 10^{6}$ \\
+                  & $\mathrm{Br_2}$ (117)       & $1.08\times 10^{-3}$ ($5.92\times 10^{-3}$) & $4.60\times 10^{-1}$ & $9.04\times 10^{7}$ \\
+                  & $\mathrm{CO_2}$ (EPM2, 271) & $1.22\times 10^{-3}$ ($8.08\times 10^{-3}$) & $3.27\times 10^{-1}$ & $5.76\times 10^{10}$ \\
+                  & $\mathrm{CH_3Br}$ (207)     & $2.32\times 10^{-3}$ ($2.62\times 10^{-2}$) & $3.12\times 10^{-1}$ & $3.63\times 10^{9}$ \\
+    \midrule
+    0.10 ($77^3$) & $\mathrm{CH_4}$ (478)       & \textbf{$1.17\times 10^{-4}$} ($9.68\times 10^{-4}$) & $1.13\times 10^{-1}$ & $1.08\times 10^{0}$ \\
+                  & $\mathrm{Br_2}$ (117)       & \textbf{$1.91\times 10^{-4}$} ($9.42\times 10^{-4}$) & $2.05\times 10^{-1}$ & $1.61\times 10^{0}$ \\
+                  & $\mathrm{CO_2}$ (EPM2, 271) & \textbf{$2.02\times 10^{-4}$} ($1.81\times 10^{-3}$) & $1.41\times 10^{-1}$ & $1.47\times 10^{4}$ \\
+                  & $\mathrm{CH_3Br}$ (207)     & \textbf{$3.46\times 10^{-4}$} ($3.10\times 10^{-3}$) & $1.39\times 10^{-1}$ & $2.37\times 10^{4}$ \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+As Table~\ref{tab:ablation} demonstrates, applying tricubic B-splines directly to raw $\Phi_{12}$ and $\Phi_6$ fails catastrophically due to ringing from the wall $r^{-12}$ singularities: even at $h=0.10\,\text{\AA}$, RMS errors for $\mathrm{CO_2}$ and $\mathrm{CH_3Br}$ reach $1.5\text{--}2.4\times 10^4\,\mathrm{kJ/mol}$. By contrast, combining the smooth effective-distance transform (Eq.~\eqref{eq:smooth_transform}) with tricubic B-splines exhibits theoretical $O(h^4)$ convergence from $h = 0.20 \to 0.15 \to 0.10\,\text{\AA}$, achieving RMS errors of $1.17\text{--}3.46\times 10^{-4}\,\mathrm{kJ/mol}$ across all four guests at $h=0.10\,\text{\AA}$, which is roughly $10^3\times$ more accurate than trilinear interpolation and 4--8 orders of magnitude more accurate than raw cubic splines.
+
+\paragraph{High-energy repulsive regime and single-cage mask ablation}
+To verify interpolation fidelity in sterically crowded cages where $w \gg +20\,\mathrm{kJ/mol}$, we further evaluated residuals at $h = 0.10\,\text{\AA}$ over repulsive energy bands $w \in [20, 100]$ and $[100, 500]\,\mathrm{kJ/mol}$ in TS-I $5^{12}6^3$ across all five guests ($\mathrm{CH_4, Br_2, CO_2, CH_3Br}$, THF). Absolute RMS errors remained $4.3\times 10^{-4}\text{--}1.5\times 10^{-3}\,\mathrm{kJ/mol}$ in $[20, 100]\,\mathrm{kJ/mol}$ and $2.3\text{--}7.4\times 10^{-3}\,\mathrm{kJ/mol}$ in $[100, 500]\,\mathrm{kJ/mol}$, corresponding to relative RMS errors of only $6.9\times 10^{-6}\text{--}2.3\times 10^{-5}$. Inside the strongly repulsive CS-I $5^{12}$ small cage, thermally relevant pocket configurations ($[w_{\min}, w_{\min}+40]\,\mathrm{kJ/mol}$) for $\mathrm{Br_2}$ ($w_{\min}=49.1\,\mathrm{kJ/mol}$) and THF ($w_{\min}=349.2\,\mathrm{kJ/mol}$) exhibited RMS errors of $7.8\times 10^{-4}$ and $2.9\times 10^{-4}\,\mathrm{kJ/mol}$ (relative errors $1.5\times 10^{-5}$ and $8.0\times 10^{-7}$), confirming that repulsive tight-cage free energies ($\mathrm{Br_2}$: $204.69 \pm 0.16\,\mathrm{kJ/mol}$; THF: $439.1 \pm 2.4\,\mathrm{kJ/mol}$) are free of spline artifacts.
+
+Finally, omitting the single-cage boundary mask on the cubic grid $[-L, L]^3$ permits corner spillover into adjacent cages, producing catastrophic biases at $250\,\mathrm{K}$: $-0.46\,\mathrm{kJ/mol}$ ($n=1$) and $-2.77\,\mathrm{kJ/mol}$ ($n=2$) for $\mathrm{H_2}$, and $-0.27\,\mathrm{kJ/mol}$ ($n=1$) and \textbf{$-40.46\,\mathrm{kJ/mol}$} ($n=2$) for $\mathrm{CH_4}$ in CS-II $5^{12}6^4$. Conversely, on nearly spherical CS-II $5^{12}$ and $5^{12}6^4$ cages, the polyhedral convex-hull mask (Eq.~\eqref{eq:hull_mask}) and an inscribed sphere $R_{\mathrm{min,wall}} - \delta$ ($\delta \in \{0.40, 0.60, 0.80\}\,\text{\AA}$) agree to $\le 1.1\times 10^{-5}\,\mathrm{kJ/mol}$, whereas on the elongated sH $5^{12}6^8$ 20-hedron ($r_{\mathrm{wall}} \in [4.74, 6.64]\,\text{\AA}$), an inscribed sphere ($R_{\mathrm{cav}} = 4.14\,\text{\AA}$) truncates active regions extending to $r = 5.21\,\text{\AA}$ and introduces systematic errors growing from $+0.010\,\mathrm{kJ/mol}$ ($n=1$) and $+0.026\,\mathrm{kJ/mol}$ ($n=2$) to \textbf{$+0.138\,\mathrm{kJ/mol}$} ($n=5$). The polyhedral wall convex hull eliminates both corner spillover and anisotropic truncation simultaneously.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.92\textwidth]{fig2_field_ablation.pdf}
+  \caption{Exp~A: 3D potential-field interpolation ablation. (a)~RMS energy error versus grid spacing $h$, comparing the proposed smooth transform + tricubic B-spline ($O(h^4)$), trilinear interpolation ($O(h^2)$), and raw tricubic B-spline (divergent ringing); (b)~per-configuration absolute residuals at $h = 0.10\,\text{\AA}$ for four representative guest molecules.}
+  \label{fig:ablation}
+\end{figure}
+
+\subsection{Single-Occupancy Acceleration, Ewald Sensitivity, and $2\times 2$ Sampling Ablation (Exp~B)}
+\label{subsec:exp_b}
+
+To isolate algorithmic speedups without confounding language or force-field differences, all comparisons were performed under the identical periodic TIP4P/Ice potential ($R_{\mathrm{LJ}} = 15.0\,\text{\AA}$ + LRC + 3D Ewald) within the same vectorized Python/NumPy/SciPy runtime. Speedups are decomposed into \textbf{Stage~I (potential evaluation, reporting both amortized and end-to-end times including field build)} and \textbf{Stage~II (a fair $2\times 2$ sampling ablation on the identical 3D field)} (Table~\ref{tab:single_bench}, Figure~\ref{fig:single_proton}(a),(b)).
+
+\begin{table}[t]
+  \centering
+  \caption{Exp~B (Stage~I): Per-configuration evaluation cost and end-to-end $10^6$-configuration wall-clock speedups (including $14.62\,\mathrm{s}$ field build at $h=0.10\,\text{\AA}$ or $4.92\,\mathrm{s}$ at $h=0.15\,\text{\AA}$) in a CS-II 16-hedron ($81^3$ grid; 346 oxygen images, 2,358 real-space charge images, 10,359 Ewald reciprocal vectors at strict tolerance $10^{-8}$).}
+  \label{tab:single_bench}
+  \scriptsize
+  \setlength{\tabcolsep}{3.0pt}
+  \begin{tabular}{@{}lccccccc@{}}
+    \toprule
+    Guest model & Sites & \multicolumn{2}{c}{Time $[\mu\mathrm{s/config}]$} & Eval & $10^6$ configs $[\mathrm{s}]$ & End-to-end (1 guest) & Field-build \\
+    \cmidrule(lr){3-4}
+     & (charged) & Direct + Ewald & 3D field & speedup & Direct $\to$ Build+Eval & $h=0.10$ / $0.15\,\text{\AA}$ & break-even \\
+    \midrule
+    $\mathrm{CH_4}$ (LJ)     & 1 (no)  & 9.2     & 0.44 & \textbf{$21\times$}  & $9.2 \to 15.1$     & $0.6\times$ / $1.7\times$ & $1.67\times 10^6$ \\
+    $\mathrm{Br_2}$ (2-site) & 2 (no)  & 15.1    & 0.88 & \textbf{$17\times$}  & $15.1 \to 15.5$    & $1.0\times$ / $2.6\times$ & $1.03\times 10^6$ \\
+    $\mathrm{CO_2}$ (EPM2)   & 3 (yes) & 688.5   & 1.98 & \textbf{$348\times$} & $688.5 \to 16.6$   & \textbf{$41\times$ / $100\times$} & \textbf{$2.13\times 10^4$} \\
+    $\mathrm{CH_3Br}$ (OPLS) & 5 (yes) & 1,095.1 & 3.23 & \textbf{$339\times$} & $1{,}095 \to 17.9$ & \textbf{$61\times$ / $134\times$} & \textbf{$1.34\times 10^4$} \\
+    THF (5-site)             & 5 (yes) & 1,031.2 & 2.78 & \textbf{$371\times$} & $1{,}031 \to 17.4$ & \textbf{$59\times$ / $134\times$} & \textbf{$1.42\times 10^4$} \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\paragraph{Stage~I: Potential evaluation speedup, end-to-end cost, and Ewald baseline sensitivity}
+As shown in Table~\ref{tab:single_bench} and Figure~\ref{fig:single_proton}(a), 3D-field tricubic B-splines accelerate amortized per-configuration evaluations by 17--21$\times$ for nonpolar LJ guests and \textbf{339--371$\times$} for polar/multipolar guests ($\mathrm{CO_2, CH_3Br}$, THF), compressing one million evaluations from 11.5--18.3~minutes to 2.0--3.2~seconds. Accounting honestly for the one-time field-build overhead ($14.6\,\mathrm{s}$ at $h=0.10\,\text{\AA}$; $4.9\,\mathrm{s}$ at $h=0.15\,\text{\AA}$):
+\begin{itemize}
+  \item For a \emph{single} uncharged LJ guest at $10^6$ samples and $h=0.10\,\text{\AA}$, field construction exceeds direct LJ summation (break-even $1.0\text{--}1.7\times 10^6$ configs; end-to-end speedup $0.6\text{--}1.0\times$), so the 3D field pays off for nonpolar guests primarily at $h = 0.15\,\text{\AA}$ ($1.7\text{--}2.6\times$), in multi-guest screening, or in multiple-occupancy solvers (Exp~D).
+  \item For polar guests, even a \emph{single} guest achieves an \textbf{end-to-end speedup of 41--61$\times$} at $h = 0.10\,\text{\AA}$ and \textbf{100--134$\times$} at $h = 0.15\,\text{\AA}$ (break-even $1.3\text{--}2.1\times 10^4$ evaluations, 1--2\% of a $10^6$-sample run), approaching the full 339--371$\times$ evaluation speedup when screening multiple guests in the same cage.
+  \item Because our strict Ewald baseline uses $k$-space tolerance $10^{-8}$ ($N_k = 10{,}359$ vectors at $\alpha = 0.36\,\text{\AA}^{-1}$), we also tested faster, looser direct-Ewald baselines for THF: at standard tolerance $10^{-6}$ ($\alpha = 0.30\,\text{\AA}^{-1}, N_k = 3{,}904$; RMS error $1.4\times 10^{-5}\,\mathrm{kJ/mol}$), 3D-field B-spline remains \textbf{$231\times$} faster per evaluation ($34.5\times$ end-to-end for 1 guest at $h=0.10\,\text{\AA}$, $75.6\times$ at $h=0.15\,\text{\AA}$); even against a coarse, speed-tuned Ewald baseline ($10^{-5}$, $\alpha = 0.25\,\text{\AA}^{-1}, N_k = 1{,}703$; RMS $5.9\times 10^{-5}\,\mathrm{kJ/mol}$), it remains \textbf{$181\times$} faster per evaluation ($26.2\times$ / $57.8\times$ end-to-end for 1 guest, $>150\times$ for 10 guests).
+\end{itemize}
+
+\paragraph{Stage~II: Fair $2\times 2$ sampling ablation and $R=32$ unbiasedness check}
+Holding the 3D field and single-cage cavity domain fixed, we performed a $2\times 2$ factorial ablation crossing \emph{stratification} (unstratified direct ball sampling vs.\ separated-pilot two-stage stratification) with \emph{point set} (PRNG vs.\ scrambled Sobol QMC), including all pilot evaluations in both sample counts and wall-clock runtimes ($R = 8$ replicates; Figure~\ref{fig:single_proton}(b)):
+\begin{itemize}
+  \item \textbf{CS-II $5^{12}6^4$ THF} ($N \approx 3.4\text{--}4.2\times 10^6$, $7.6\text{--}9.5\,\mathrm{s}$): Unstratified PRNG yields $\mathrm{SE} = 0.0422\,\mathrm{kJ/mol}$ ($9.46\,\mathrm{s}$); unstratified Sobol alone reduces $\mathrm{SE}$ to $0.0230$ ($1.8\times$); two-stage stratified PRNG alone reduces $\mathrm{SE}$ to $0.0061$ ($7.56\,\mathrm{s}$, $6.9\times$); and combining both (Stratified Sobol) reaches \textbf{$\mathrm{SE} = 0.0021\,\mathrm{kJ/mol}$} ($7.55\,\mathrm{s}$)—an additional $2.9\times$ $\mathrm{SE}$ ($8.4\times$ variance) gain from Sobol on top of stratification, and a $\sim 500\times$ time-normalized variance speedup over unstratified PRNG.
+  \item \textbf{TS-I $5^{12}6^3$ $\mathrm{CH_3Br}$} ($N \approx 4.2\text{--}5.1\times 10^6$): Unstratified PRNG gives $\mathrm{SE} = 0.0102$, unstratified Sobol $0.0038$, stratified PRNG $0.0085$, and Stratified Sobol \textbf{$0.0019\,\mathrm{kJ/mol}$} ($4.5\times$ $\mathrm{SE}$ / $20\times$ variance gain from Sobol over stratified PRNG).
+  \item \textbf{TS-I $5^{12}6^3$ THF} (tight 2.5\% active-voxel pocket): Spatial stratification dominates variance reduction, lowering $\mathrm{SE}$ from $0.1248\,\mathrm{kJ/mol}$ in $9.30\,\mathrm{s}$ (unstratified PRNG) to $0.0485\,\mathrm{kJ/mol}$ in $2.67\,\mathrm{s}$ (Stratified Sobol, $\sim 23\times$ cost reduction including pilot overhead), whereas Stratified PRNG ($0.0483\,\mathrm{kJ/mol}$, $2.68\,\mathrm{s}$) performs comparably because the sharp steric boundary limits QMC smoothness. Thus, spatial stratification provides the dominant speedup in tight steric pockets while Sobol QMC adds a further $3\text{--}4.5\times$ $\mathrm{SE}$ reduction once the pocket is smoothly resolved.
+  \item \textbf{$R=32$ zero-selection-bias and $\mathrm{SE}$ reliability verification}: On the hardest case (TS-I $5^{12}6^3$ THF), $R = 32$ replicates of separated-pilot Stratified Sobol gave $126.943 \pm 0.037\,\mathrm{kJ/mol}$ at $273.15\,\mathrm{K}$, agreeing within $0.04\sigma$ with $R = 32$ unstratified PRNG ($126.937 \pm 0.141\,\mathrm{kJ/mol}$), and within $1.6\sigma$ even at $500\,\mathrm{K}$ ($263.332 \pm 0.020$ vs.\ $263.163 \pm 0.101\,\mathrm{kJ/mol}$). Splitting the 32 replicates into four disjoint $R = 8$ groups yielded group $\mathrm{SE}$s of $0.059\text{--}0.103\,\mathrm{kJ/mol}$ (consistent with the empirical SD $0.038\,\mathrm{kJ/mol}$ of the 8-replicate means, reflecting expected $\chi^2_7$ scatter).
+\end{itemize}
+
+\subsection{Cage-to-Cage Variance from Proton Disorder (Exp~C)}
+\label{subsec:exp_c}
+
+Using $M=16$ independent proton-disordered cages generated by GenIce2 (CS-II $5^{12}6^4$ from a $2\times 2\times 2$ supercell of 1,088 waters; TS-I $5^{12}6^3$ across two independent $1\times 1\times 2$ supercells of 344 waters each; $h=0.15\,\text{\AA}$, $N_{\mathrm{target}} = 2^{18}$ per cage), we evaluated $\fcfg_1(273.15\,\mathrm{K})$ for five guest molecules and contrasted the physical cage-to-cage standard deviation $\sigma_{\mathrm{cage}}$ (and max--min range) against the single-cage QMC statistical error $\mathrm{SE}_{\mathrm{QMC}}$ (Table~\ref{tab:proton_disorder}, Figure~\ref{fig:single_proton}(c)).
+
+\begin{table}[t]
+  \centering
+  \caption{Exp~C: Proton-disorder annealed ensemble mean $\fcfg_{\mathrm{ann}}$, quenched mean $\fcfg_{\mathrm{quench}}$ (in parentheses where differing by $>0.001\,\mathrm{kJ/mol}$), cage-to-cage standard deviation $\sigma_{\mathrm{cage}}$ ($\sim 18\%$ sampling uncertainty at $M=16$), max--min range, and single-cage QMC standard error $[\mathrm{kJ/mol}]$ at $T = 273.15\,\mathrm{K}$.}
+  \label{tab:proton_disorder}
+  \scriptsize
+  \setlength{\tabcolsep}{2.8pt}
+  \begin{tabular}{@{}lcccccccc@{}}
+    \toprule
+    Guest model & \multicolumn{4}{c}{CS-II 16-hedron ($5^{12}6^4, M=16$)} & \multicolumn{4}{c}{TS-I 15-hedron ($5^{12}6^3, M=16$)} \\
+    \cmidrule(lr){2-5} \cmidrule(lr){6-9}
+     & $\fcfg_{\mathrm{ann}} \pm \mathrm{SE}$ & $\sigma_{\mathrm{cage}}$ & Range & $\mathrm{SE}_{\mathrm{QMC}}$ & $\fcfg_{\mathrm{ann}} \pm \mathrm{SE}$ & $\sigma_{\mathrm{cage}}$ & Range & $\mathrm{SE}_{\mathrm{QMC}}$ \\
+    \midrule
+    $\mathrm{CH_4}$ (LJ)     & $132.968\pm 0.004$ & 0.0143 & 0.050 & 0.0008 & $132.851\pm 0.008$ & 0.0308 & 0.101 & 0.0011 \\
+    $\mathrm{Br_2}$ (2-site) & $121.704\pm 0.011$ & 0.0431 & 0.147 & 0.0056 & $124.809\pm 0.032$ ($124.813$) & 0.1262 & 0.402 & 0.0155 \\
+    $\mathrm{CO_2}$ (EPM2)   & $131.822\pm 0.005$ & 0.0218 & 0.070 & 0.0045 & $131.732\pm 0.050$ ($131.741$) & \textbf{0.2003} & 0.614 & 0.0066 \\
+    $\mathrm{CH_3Br}$ (OPLS) & $120.314\pm 0.017$ & 0.0690 & 0.224 & 0.0100 & $121.076\pm 0.052$ ($121.085$) & \textbf{0.2080} & 0.786 & 0.0178 \\
+    THF (5-site)             & $109.541\pm 0.029$ ($109.544$) & \textbf{0.1178} & 0.423 & 0.0247 & $126.268\pm 0.129$ ($126.322$) & \textbf{0.5180} & \textbf{1.898} & 0.0599 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Table~\ref{tab:proton_disorder} quantifies the critical role of proton disorder for polar and multipolar guests. Whereas spherical nonpolar $\mathrm{CH_4}$ shows tiny variance ($\sigma_{\mathrm{cage}} = 0.014\text{--}0.031\,\mathrm{kJ/mol}$), sensitivity to proton configuration grows rapidly with molecular dipole/quadrupole moment and steric confinement. In the asymmetric TS-I 15-hedron ($5^{12}6^3$), $\sigma_{\mathrm{cage}}$ reaches $0.200\,\mathrm{kJ/mol}$ for $\mathrm{CO_2}$ (range $0.614$, $30\times$ larger than $\mathrm{SE}_{\mathrm{QMC}}$), $0.208\,\mathrm{kJ/mol}$ for $\mathrm{CH_3Br}$ (range $0.786$), and $0.518\,\mathrm{kJ/mol}$ for strongly polar THF (range \textbf{$1.898\,\mathrm{kJ/mol}$}; with $M=16$, $\sigma_{\mathrm{cage}}$ carries a relative sampling uncertainty of $\sim [2(M-1)]^{-1/2} \approx 18\%$). Evaluating structure selectivity for polar guests from a single proton snapshot therefore risks substantial single-realization sampling error. Because $\sigma_{\mathrm{cage}} \ll RT$ for most guests, annealed and quenched means differ by $\le 0.009\,\mathrm{kJ/mol}$ except for TS-I THF ($\fcfg_{\mathrm{quench}} - \fcfg_{\mathrm{ann}} = +0.054\,\mathrm{kJ/mol}$, close to the second-order cumulant estimate $\beta \sigma_{\mathrm{cage}}^2 / 2 = 0.059\,\mathrm{kJ/mol}$). In total wall-clock time, constructing all 16 host 3D fields ($h=0.15\,\text{\AA}$) required $84.4\,\mathrm{s}$ (CS-II) and $50.7\,\mathrm{s}$ (TS-I), and completing all $16 \text{ cages} \times 5 \text{ guests}$ (80 full 6D integrations) on those fields required an additional $\approx 81\,\mathrm{s}$ per structure (total $\approx 2.2\text{--}2.8\,\mathrm{min}$ end-to-end), making multi-cage proton-disorder averaging routine.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.98\textwidth]{fig3_single_and_proton_disorder.pdf}
+  \caption{Exp~B and Exp~C results. (a)~Per-configuration evaluation time comparing direct + Ewald summation and 3D-field tricubic B-splines under identical periodic potentials (Stage~I); (b)~fair $2\times 2$ Stage-II sampling ablation (Unstratified vs.\ Stratified $\times$ PRNG vs.\ Sobol QMC) on the same 3D field, including pilot overhead; (c)~proton-disorder cage-to-cage standard deviation $\sigma_{\mathrm{cage}}$ versus single-cage QMC statistical error across $M=16$ CS-II 16-hedra and TS-I 15-hedra.}
+  \label{fig:single_proton}
+\end{figure}
+
+\subsection{Monatomic Multiple-Occupancy Benchmark and Independent Validation (Exp~D)}
+\label{subsec:multi_bench}
+
+\paragraph{Independent analytical verification (3D harmonic cavity + LJ pair)}
+To verify all solvers completely independently of any hydrate water model, we constructed an isotropic 3D harmonic external potential $w_1(\vc{r}) = \frac{1}{2}\kappa r^2$ ($\kappa = 4.0\,\mathrm{kJ/(mol\cdot\text{\AA}^2)}$, $T = 250\,\mathrm{K}$) with the Michels $\mathrm{H_2}$ LJ pair interaction, whose 1-body partition function $Z_1 = (2\pi/\beta\kappa)^{3/2}$ and 2-body partition function $Z_2 = \frac{1}{2}(\pi/\beta\kappa)^{3/2}\int_0^\infty 4\pi r^2 e^{-\beta(\frac{1}{4}\kappa r^2 + u(r))}\,dr$ are known to 15 digits ($f_1^{\mathrm{exact}} = 139.896291\,\mathrm{kJ/mol}$, $f_2^{\mathrm{exact}} = 286.560532\,\mathrm{kJ/mol}$). Evaluating this analytical potential through our production solver pipeline yielded 3D FFT errors of $+2.0\times 10^{-6}\,\mathrm{kJ/mol}$ ($n=1$, set by the $r=4.0\,\text{\AA}$ Gaussian tail) and $2.2\text{--}7.3\times 10^{-5}\,\mathrm{kJ/mol}$ ($n=2$, $h = 0.25\text{--}0.10\,\text{\AA}$), while QMC ($n=1$: $-0.0010 \pm 0.0016$), IS-Histo ($n=2$: $+0.0013 \pm 0.0041$), and SIS ($n=2$: $-0.0040 \pm 0.0378\,\mathrm{kJ/mol}$) all agreed within $0.1\text{--}0.6\sigma$.
+
+\paragraph{Spectral convergence of 3D FFT ($n=2$) and deterministic 3D FFT reference ($n=3$)}
+Using $\mathrm{H_2}$ (Michels LJ model~\citep{Michels1960}, $\sigma = 2.958\,\text{\AA}$, $\varepsilon/\kB = 36.7\,\mathrm{K}$) and $\mathrm{CH_4}$ (TraPPE model), we benchmarked all three multiple-occupancy solvers alongside uniform MC on the same precomputed 3D field (Naive MC) in CS-II 16-hedra ($5^{12}6^4$) and 12-hedra ($5^{12}$) at $T = 250\,\mathrm{K}$ (Figure~\ref{fig:multi_bench}, Tables~\ref{tab:fft_conv} and~\ref{tab:multi_bench}). As shown in Table~\ref{tab:fft_conv} and Figure~\ref{fig:multi_bench}(a), for $\mathrm{H_2 + H_2}$ in CS-II $5^{12}6^4$, 3D FFT convolution at $h = 0.20\,\text{\AA}$ ($41^3$ grid, FFT time \textbf{19.4~ms}) agrees with the $h=0.08\,\text{\AA}$ grid reference within $1.5\times 10^{-5}\,\mathrm{kJ/mol}$ ($0.00002\,\mathrm{kJ/mol}$ rounded to 5 decimal places). At $h = 0.15\,\text{\AA}$ (85.6~ms) and finer, all eight significant digits agree (difference $< 10^{-6}\,\mathrm{kJ/mol}$), confirming the super-algebraic and exponential convergence of the trapezoidal rule for smoothly decaying cavity integrands~\citep{Trefethen2014}.
+
+Crucially, to eliminate any circularity when benchmarking stochastic $n = 3$ solvers, we computed a \textbf{non-circular deterministic 3D FFT reference for $n = 3$} via Parseval's theorem (fixing particle~1 on active grid points $M_{\mathrm{in}}$ with $\rho > 10^{-8}\rho_{\max}$ and evaluating the remaining pair via one forward \code{rfftn} per $\vc{r}_1$; Parseval vs.\ direct \code{irfftn} identity verified to $6.2\times 10^{-16}\text{--}1.5\times 10^{-15}$). This yielded $f_3^{\mathrm{FFT}} = 407.19044\,\mathrm{kJ/mol}$ at $h = 0.25\,\text{\AA}$ ($M_{\mathrm{in}} = 4{,}272$, $3.6\,\mathrm{s}$) and \textbf{$407.19014\,\mathrm{kJ/mol}$} at $h = 0.20\,\text{\AA}$ ($M_{\mathrm{in}} = 8{,}300$, $9.6\,\mathrm{s}$), showing rapid grid convergence ($3.0\times 10^{-4}\,\mathrm{kJ/mol}$).
+
+\begin{table}[t]
+  \centering
+  \caption{Exp~D: Grid-spacing convergence of deterministic 3D FFT double-occupancy convolution for $\mathrm{H_2}$ in a CS-II 16-hedron ($5^{12}6^4$, $T = 250\,\mathrm{K}$).}
+  \label{tab:fft_conv}
+  \small
+  \begin{tabular}{@{}cccccc@{}}
+    \toprule
+    Spacing $h$ $[\text{\AA}]$ & Grid size & Field build $[\mathrm{s}]$ & FFT time $[\mathrm{ms}]$ & $\fcfg_1$ $[\mathrm{kJ/mol}]$ & $\fcfg_2$ $[\mathrm{kJ/mol}]$ \\
+    \midrule
+    0.20 & $41^3$  & 2.41  & \textbf{19.4}  & 130.98985 & 266.80877 \\
+    0.15 & $55^3$  & 4.92  & \textbf{85.6}  & 130.98986 & 266.80879 \\
+    0.10 & $81^3$  & 14.64 & 236.0          & 130.98986 & 266.80879 \\
+    0.08 & $101^3$ & 27.34 & 587.2          & 130.98986 & 266.80879 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\paragraph{Four-method comparison for $n = 2, 3, 4$}
+Table~\ref{tab:multi_bench} and Figure~\ref{fig:multi_bench}(b) report results in CS-II $5^{12}6^4$ ($h = 0.10\,\text{\AA}$, $R = 8$ replicates). Reference values are the non-circular deterministic 3D FFT results for $n = 2$ ($266.80879\,\mathrm{kJ/mol}$, $h=0.08\,\text{\AA}$) and $n = 3$ ($407.19014\,\mathrm{kJ/mol}$, $h=0.20\,\text{\AA}$), and for $n = 4$ the inverse-variance weighted combination of high-precision $4.19\times 10^6$-sample IS-Histo and $2.62\times 10^5$-particle SIS runs ($551.8638\,\mathrm{kJ/mol}$).
+\begin{itemize}
+  \item For $n=2$, 3D FFT achieves zero sampling noise and $1.5\times 10^{-5}\,\mathrm{kJ/mol}$ grid accuracy in $19.4\,\mathrm{ms}$. IS-Histo reduces the standard error by $20\times$ relative to Naive MC ($0.0013$ vs.\ $0.0255\,\mathrm{kJ/mol}$) at equal sample count while outputting a temperature-independent $g_2(W)$.
+  \item For $n = 3$, IS-Histo agrees with the independent deterministic 3D FFT reference within $0.4\sigma$ ($+0.005 \pm 0.013\,\mathrm{kJ/mol}$), achieving an $18\times$ $\mathrm{SE}$ reduction ($\sim 310\times$ variance reduction) over Naive MC ($\mathrm{SE} = 0.229\,\mathrm{kJ/mol}$, bias $+0.347\,\mathrm{kJ/mol}$).
+  \item For $n = 4$, Naive MC degrades sharply with dimensionality: $2.10\times 10^6$ samples ($4.72\,\mathrm{s}$) suffer a $+4.96\,\mathrm{kJ/mol}$ bias ($\mathrm{SE} = 1.67\,\mathrm{kJ/mol}$) from missing low-energy packings. By contrast, IS-Histo produces a temperature-independent $g_4(W)$ with $\mathrm{SE} = 0.070\,\mathrm{kJ/mol}$ ($24\times$ lower $\mathrm{SE}$ than Naive MC; $+0.080\,\mathrm{kJ/mol}$ vs.\ ref) in $5.20\,\mathrm{s}$, while SIS computes the entire $n = 1 \dots 4$ ladder in $0.19\text{--}0.65\,\mathrm{s}$ with $\mathrm{SE} = 0.15\text{--}0.27\,\mathrm{kJ/mol}$ (improving to $\mathrm{SE} = 0.06\,\mathrm{kJ/mol}$ at $N_{\mathrm{part}} = 16{,}384$).
+\end{itemize}
+
+\begin{table}[t]
+  \centering
+  \caption{Exp~D: Accuracy and timing comparison of four multiple-occupancy methods for $\mathrm{H_2}$ in CS-II $5^{12}6^4$ ($T = 250\,\mathrm{K}$, $R = 8$ replicates; *SIS times cover the full $n = 1 \dots 4$ ladder; $n=2$ and $n=3$ references are non-circular deterministic 3D FFT values).}
+  \label{tab:multi_bench}
+  \scriptsize
+  \setlength{\tabcolsep}{3.0pt}
+  \begin{tabular}{@{}clccccl@{}}
+    \toprule
+    $n$ & Method & Samples / $N_{\mathrm{part}}$ & Time $[\mathrm{s}]$ & $\fcfg_n \pm \mathrm{SE}$ $[\mathrm{kJ/mol}]$ & Diff vs.\ ref $[\mathrm{kJ/mol}]$ & Notes \\
+    \midrule
+    \textbf{2} & \textbf{3D FFT ($h=0.20$)} & $41^3$ grid & \textbf{0.019} & \textbf{266.80877} (noise 0) & \textbf{$-0.00002$} & Deterministic, noise-free \\
+    2 & Naive MC & $2.10\times 10^6$ & 2.192 & $266.8240 \pm 0.0255$ & $+0.0152$ & Uses 3D field \\
+    2 & \textbf{IS-Histo} & $2.10\times 10^6$ & 2.485 & $266.8055 \pm 0.0013$ & $-0.0033$ & $20\times$ lower SE; $g_2(W)$ \\
+    2 & \textbf{SIS} & $4096\times 8$ & 0.652* & $266.8163 \pm 0.0100$ & $+0.0075$ & $\mathrm{ESS}=20.7\%$ \\
+    \midrule
+    \textbf{3} & \textbf{3D FFT ($h=0.20$)} & $41^3$ ($M_{\mathrm{in}}=8300$) & 9.6 & \textbf{407.1901} (noise 0) & $0.000$ (ref) & Non-circular Parseval FFT \\
+    3 & Naive MC & $2.10\times 10^6$ & 3.419 & $407.537 \pm 0.229$ & $+0.347$ & High variance \\
+    3 & \textbf{IS-Histo} & $2.10\times 10^6$ & 3.753 & $407.195 \pm 0.013$ & $+0.005$ & $18\times$ lower SE than Naive \\
+    3 & \textbf{SIS} & $16384\times 8$ & 2.527* & $407.258 \pm 0.036$ & $+0.068$ & $\mathrm{ESS}=4.4\%$ \\
+    \midrule
+    4 & Naive MC & $2.10\times 10^6$ & 4.721 & $556.82 \pm 1.67$ & \textbf{$+4.96$} & Severe bias \\
+    4 & \textbf{IS-Histo} & $2.10\times 10^6$ & 5.202 & $551.94 \pm 0.07$ & $+0.080$ & $24\times$ lower SE; $g_4(W)$ \\
+    4 & \textbf{SIS} & $1024\times 8$ & \textbf{0.191}* & $551.85 \pm 0.27$ & $-0.013$ & Full ladder in 0.2~s \\
+    4 & \textbf{SIS} & $4096\times 8$ & \textbf{0.652}* & $551.94 \pm 0.15$ & $+0.077$ & $\mathrm{ESS}=0.91\%$ \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\paragraph{Advantage of 3D FFT in tight and heteronuclear double occupancy}
+As shown in Figure~\ref{fig:multi_bench}(c), for tightly confined $\mathrm{H_2 + H_2}$ in CS-II $5^{12}$, 3D FFT ($h = 0.10\,\text{\AA}$) returns the noise-free grid value $289.4397\,\mathrm{kJ/mol}$ in $99.4\,\mathrm{ms}$, whereas SIS suffers particle-overlap degeneracy ($\mathrm{ESS} = 0.06\%$, error $-0.376 \pm 0.307\,\mathrm{kJ/mol}$, illustrating why $\mathrm{ESS} < 1\%$ requires caution) and Naive MC deviates by $-0.191 \pm 0.147\,\mathrm{kJ/mol}$. For even more crowded $\mathrm{CH_4 + CH_4}$ in CS-II $5^{12}6^4$, where IS-Histo ($281.41 \pm 0.67$) and SIS ($285.6 \pm 8.2$) struggle with rejections, 3D FFT delivers the noise-free value $282.0708\,\mathrm{kJ/mol}$ in $199\,\mathrm{ms}$. For heteronuclear $\mathrm{CH_4 + H_2}$, 3D FFT yields $262.11606\,\mathrm{kJ/mol}$, agreeing with IS-Histo ($262.1249 \pm 0.0184$) within $0.009\,\mathrm{kJ/mol}$, with guest-swap ($A \leftrightarrow B$) symmetry satisfied to machine precision ($0.00\,\mathrm{kJ/mol}$).
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.98\textwidth]{fig4_multi_occupancy_benchmark.pdf}
+  \caption{Exp~D: Multiple-occupancy benchmark results ($T = 250\,\mathrm{K}$). (a)~Spectral convergence and runtime of 3D FFT versus grid spacing $h$; (b)~accuracy versus runtime of four methods for $n=2, 3, 4$ in CS-II $5^{12}6^4$ using non-circular deterministic 3D FFT references for $n=2$ and $n=3$; (c)~comparison of 3D FFT and three stochastic methods for tightly confined $\mathrm{H_2 + H_2}$ in CS-II $5^{12}$.}
+  \label{fig:multi_bench}
+\end{figure}
+
+\subsection{Multi-Temperature Reweighting, $\mathrm{H_2}$ Isotherms, and sH High-Loading Ladder (Exp~E)}
+\label{subsec:exp_d}
+
+\paragraph{Multi-temperature reweighting from a single histogram $g_n(W)$ and validity limits}
+From three histograms ($n = 2, 3, 4$; $2.1\times 10^6$ samples each) built once at $T_0 = 600\,\mathrm{K}$ in CS-II $5^{12}6^4$, free energies across $T = 100\text{--}300\,\mathrm{K}$ were reweighted in \textbf{0.58~ms} per temperature (combined across all three $n$; Figure~\ref{fig:isotherms}(a)). Compared against independent per-temperature 3D FFT ($n=2$) and SIS ($n=3, 4$) runs, differences remained within $0.0002\text{--}0.0042\,\mathrm{kJ/mol}$ for $n=2$ and $0.007\text{--}0.056\,\mathrm{kJ/mol}$ for $n=3$ over the entire range. For $n=4$, agreement stayed within $0.07\text{--}0.16\,\mathrm{kJ/mol}$ (within $\mathrm{SE}$) over $150\text{--}300\,\mathrm{K}$, whereas at $T = 100\,\mathrm{K}$ the wide temperature gap from $T_0 = 600\,\mathrm{K}$ caused under-sampling of the low-energy tail ($+0.63 \pm 0.25\,\mathrm{kJ/mol}$ bias). Thus, for cryogenic high-loading regimes, either a lower proposal temperature $T_0$ or SIS should be selected.
+
+\paragraph{CS-II $\mathrm{H_2}$ hydrate pressure--occupancy isotherms (NIST Leachman EOS and $n_{\max}=5$ convergence)}
+Evaluating real-gas normal-$\mathrm{H_2}$ fugacity with the NIST reference fundamental Helmholtz equation of state of Leachman \textit{et al.}~\citep{Leachman2009} (and comparing against Peng--Robinson~\citep{Peng1976}) and inserting $f_1\text{--}f_5$ ($n_{\max} = 5$ in $5^{12}6^4$, $n_{\max} = 2$ in $5^{12}$) into Eq.~\eqref{eq:grand_partition} generated CS-II $\mathrm{H_2}$ occupancy isotherms across $T = 150, 200, 250\,\mathrm{K}$ and $P = 1\text{--}300\,\mathrm{MPa}$ (Figure~\ref{fig:isotherms}(b)). At $P = 200\,\mathrm{MPa}$ (Leachman EOS), mean small- and large-cage occupancies and overall hydrogen storage capacities are $\langle n_{12} \rangle = 0.98, \langle n_{16} \rangle = 2.59$ ($2.91\,\mathrm{wt\%}$) at $250\,\mathrm{K}$; $\langle n_{12} \rangle = 1.00, \langle n_{16} \rangle = 2.98$ ($3.17\,\mathrm{wt\%}$) at $200\,\mathrm{K}$; and $\langle n_{12} \rangle = 1.00, \langle n_{16} \rangle = 3.51$ ($3.50\,\mathrm{wt\%}$) at $150\,\mathrm{K}$. Truncating $5^{12}6^4$ at $n_{\max} = 4$ is quantitatively converged: even at $150\,\mathrm{K}$ and $200\,\mathrm{MPa}$, the 5-guest probability is $p_5 = 0.0013$ ($\Delta\langle n_{16} \rangle = +0.002$). Using Peng--Robinson instead of Leachman underestimates the $200\,\mathrm{MPa}$ fugacity by nearly a factor of two at $150\,\mathrm{K}$, shifting $\langle n_{16} \rangle$ downward by $0.10\text{--}0.11$ guests ($2.49$, $2.87$, and $3.40$ at $250, 200, 150\,\mathrm{K}$). These results are in close semiquantitative agreement with high-pressure neutron diffraction experiments~\citep{Lokshin2004} (which observe $\langle n_{12}\rangle \approx 1$ and $\langle n_{16}\rangle \approx 2\text{--}4$, reaching $\sim 4$ below $180\text{--}200\,\mathrm{K}$ at $200\,\mathrm{MPa}$) and MD/thermodynamic studies~\citep{Alavi2005,Strobel2009} (see Section~\ref{subsec:exp_e} for lattice-swelling and quantum corrections).
+
+\paragraph{High-loading $n = 1 \dots 6$ ladder in the sH 20-hedron $5^{12}6^8$ (polyhedral hull and SIS convergence)}
+To test high-dimensional scalability on a strongly anisotropic cavity, we evaluated $n = 1 \dots 6$ (up to an 18-dimensional integral) at $T = 250\,\mathrm{K}$ inside the sH 20-hedron $5^{12}6^8$ (34-water unit cell, $\rho = 0.777\,\mathrm{g/cm}^3$; 36 wall oxygens at $4.74\text{--}6.64\,\text{\AA}$, mean $5.36\,\text{\AA}$; polyhedral hull grid $111^3$, $L = 5.50\,\text{\AA}$; Figure~\ref{fig:isotherms}(c)):
+\begin{itemize}
+  \item At $n=2$, 3D FFT ($262.8479\,\mathrm{kJ/mol}$, $799\,\mathrm{ms}$), IS-Histo ($262.8478 \pm 0.0013$), and SIS ($262.8419 \pm 0.0079$) agreed within $0.7\sigma$ ($0.006\,\mathrm{kJ/mol}$).
+  \item At $n = 3, 4$, IS-Histo ($397.9176 \pm 0.0058$, $535.3122 \pm 0.0150$) and SIS ($397.9197 \pm 0.0183$, $535.3206 \pm 0.0235$) agreed within $0.3\sigma$. Even at $n = 5$, independent $2.10\times 10^6$-sample IS-Histo ($675.165 \pm 0.054\,\mathrm{kJ/mol}$) agreed with SIS within $1.0\text{--}1.2\sigma$.
+  \item SIS ($16{,}384$ particles $\times 8$ replicates, $7.6\,\mathrm{s}$ for the $n = 1 \dots 6$ ladder) converged stably through the 18D integral at $n=5$ ($675.246 \pm 0.039\,\mathrm{kJ/mol}$, $\mathrm{ESS} = 4.17\%$) and $n=6$ ($818.195 \pm 0.042\,\mathrm{kJ/mol}$, $\mathrm{ESS} = 1.34\%$). Independent convergence checks varying $N_{\mathrm{part}} \in \{4096, 16384, 32768\}$, MCMC sweeps $\in \{4, 8, 16\}$, and proposal temperature $T_0 \in \{400, 600, 800\}\,\mathrm{K}$ all agreed within $\le 0.05\,\mathrm{kJ/mol}$ ($< 1\sigma$; e.g., $N_{\mathrm{part}} = 32{,}768$ gives $f_5 = 675.224 \pm 0.026$, $f_6 = 818.166 \pm 0.053\,\mathrm{kJ/mol}$). The incremental free energy $\Delta f_n = f_n - f_{n-1}$ rises far more gently than in CS-II $5^{12}6^4$, capturing the capacity of $5^{12}6^8$ to accommodate 5--6 $\mathrm{H_2}$ molecules at high pressure~\citep{Alavi2006}.
+\end{itemize}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.98\textwidth]{fig5_temp_and_isotherms.pdf}
+  \caption{Exp~E results. (a)~Multi-temperature reweighting accuracy ($0.58\,\mathrm{ms}/T$) from a single $T_0 = 600\,\mathrm{K}$ histogram $g_n(W)$ and its cryogenic high-loading limit; (b)~CS-II $\mathrm{H_2}$ hydrate pressure--occupancy isotherms using the NIST Leachman~\citep{Leachman2009} EOS ($n_{\max}=5$, solid/dashed) versus Peng--Robinson (dotted); (c)~incremental insertion free energies $\Delta f_n$ for sH $5^{12}6^8$ (polyhedral hull, $n = 1 \dots 6$) versus CS-II $5^{12}6^4$ ($n = 1 \dots 5$) at $T = 250\,\mathrm{K}$.}
+  \label{fig:isotherms}
+\end{figure}
+
+\subsection{2-Body Spatial Densities, Literature Validation, and Physical Sensitivities (Exp~F)}
+\label{subsec:exp_e}
+
+\paragraph{Noise-free 2-body spatial densities from 3D FFT}
+Beyond free energies, 3D FFT convolution (Eq.~\eqref{eq:marginal_density}) directly outputs noise-free 3D 2-body marginal probability densities $p_B(\vc{r})$ at negligible additional cost. Figure~\ref{fig:densities} compares $xy$-projected densities and radial probability distributions $P(r)$ in CS-II $5^{12}6^4$ ($T = 250\,\mathrm{K}, h = 0.10\,\text{\AA}$). For singly occupied $\mathrm{H_2}$, the guest populates the attractive wall well broadly around $\langle r \rangle = 1.455\,\text{\AA}$. Under $\mathrm{H_2 + H_2}$ double occupancy, excluded-volume repulsion pushes both molecules outward into a distinct ring-like shell at $\langle r \rangle = 1.683\,\text{\AA}$. In heteronuclear $\mathrm{CH_4 + H_2}$, $\mathrm{CH_4}$ (localized near the cavity center when alone, $\langle r \rangle = 0.978\,\text{\AA}$) shifts slightly off-center ($\langle r \rangle = 1.302\,\text{\AA}$), while the smaller $\mathrm{H_2}$ is pushed strongly into an outer shell ($\langle r \rangle = 2.036\,\text{\AA}$) surrounding $\mathrm{CH_4}$, visualizing core--shell spatial segregation without sampling noise. Averaging such grid-based equilibrium densities ($p_1$ or $p_B$) over proton-disordered cages, applying the crystallographic point-group symmetry ($\bar{4}3m$ for CS-II $5^{12}6^4$), and convolving with host thermal broadening (Debye--Waller factor) and atomic scattering factors enables direct future comparison with Rietveld split-site models and difference-Fourier/MEM X-ray or neutron diffraction maps~\citep{Lokshin2004}.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.98\textwidth]{fig6_fft_2body_densities.pdf}
+  \caption{Exp~F: Noise-free grid-based spatial probability densities inside CS-II $5^{12}6^4$ ($T = 250\,\mathrm{K}, h = 0.10\,\text{\AA}$) obtained directly from 3D FFT convolution. (a)~Singly occupied $\mathrm{H_2}$; (b)~$\mathrm{H_2 + H_2}$ double occupancy; (c)~heteronuclear $\mathrm{CH_4 + H_2}$ (contours: $\mathrm{CH_4}$; shading: $\mathrm{H_2}$); (d)~radial probability distributions $P(r)$.}
+  \label{fig:densities}
+\end{figure}
+
+\paragraph{Quantitative comparison with spherical LJD and literature (CS-I $\mathrm{CH_4}$ at $273.15\,\mathrm{K}$)}
+To quantify the physical gain of full 3D atomistic integration over spherical averaging on a canonical benchmark, we evaluated CS-I $\mathrm{CH_4}$ ($5^{12}$ and $5^{12}6^2$, $M=8$ TIP4P/Ice cages, $T = 273.15\,\mathrm{K}$) using both the TraPPE ($\sigma=3.73\,\text{\AA}, \varepsilon/\kB=148.0\,\mathrm{K}$) and MT2022 ($\sigma=3.758\,\text{\AA}, \varepsilon/\kB=148.6\,\mathrm{K}$) models, and compared directly against multi-shell spherical LJD integrating the \emph{exact same} water-oxygen shells within $15\,\text{\AA}$ plus LRC (Table~\ref{tab:phys_sens}). In the nearly spherical $5^{12}$ cage, atomistic and all-shell LJD differ by only $+0.096\,\mathrm{kJ/mol}$ ($C_{12} = 2.341$ vs.\ $2.442\,\mathrm{MPa}^{-1}$ for TraPPE). In the oblate $5^{12}6^2$ cage, however, spherical averaging smears out the anisotropic wall contour and causes a \textbf{$-0.496\,\mathrm{kJ/mol}$} systematic error, underestimating $C_{14}$ by 20\% ($5.113$ vs.\ $6.361\,\mathrm{MPa}^{-1}$ for TraPPE; $5.569$ vs.\ $6.905\,\mathrm{MPa}^{-1}$ for MT2022) and inflating the vdWP dissociation pressure (with standard $\Delta\mu_w^0 = 1.297\,\mathrm{kJ/mol}$~\citep{SloanKoh2008}) from $6.14$ to $7.42\,\mathrm{MPa}$ ($5.73$ vs.\ $6.88\,\mathrm{MPa}$ for MT2022). The remaining gap relative to the experimental CS-I $\mathrm{CH_4}$ dissociation pressure ($2.56\,\mathrm{MPa}$ at $273.15\,\mathrm{K}$~\citep{SloanKoh2008}) is a well-documented consequence of the classical rigid-host approximation and Lorentz--Berthelot TIP4P/Ice--TraPPE cross-parameters, where host lattice vibrations and empty-hydrate $\Delta\mu_w^0$ tuning account for $\sim 0.7\text{--}1.0\,\mathrm{kJ/mol}$~\citep{Tanaka1994,Cao2002,Waage2017}.
+
+\paragraph{Physical modeling sensitivities (lattice scaling, quantum effects, and Ewald finite size)}
+Because our framework targets numerical accuracy relative to the classical rigid-host model, Table~\ref{tab:phys_sens} quantifies four physical-model sensitivities that bound deviations from real hydrates:
+\begin{enumerate}
+  \item \textbf{Host lattice scaling ($\pm 1\%$ linear)}: In CS-II $5^{12}6^4$ at $250\,\mathrm{K}$, scaling the rigid lattice by $\pm 1\%$ ($\pm 3\%$ volume) barely alters $f_1$ ($\pm 0.04\,\mathrm{kJ/mol}$) or $f_2$ ($\mp 0.28\,\mathrm{kJ/mol}$), but shifts $f_4$ by $\mp 1.95\,\mathrm{kJ/mol}$ and $f_5$ by $\mp 4.2\,\mathrm{kJ/mol}$ due to steep $r^{-12}$ wall repulsion, changing $\langle n_{16} \rangle$ at $200\,\mathrm{MPa}$ by $\pm 0.16$ guests ($2.43 \to 2.59 \to 2.75$, $\pm 0.10\,\mathrm{wt\%}$; at $150\,\mathrm{K}$, $3.44 \to 3.51 \to 3.64$).
+  \item \textbf{Second-order Feynman--Hibbs (FH2) quantum correction for $\mathrm{H_2}$~\citep{Feynman1965}}: Evaluating $w_{1,\mathrm{FH}} = w_1 + \frac{\hbar^2 \beta}{24 m_{\mathrm{H_2}}} \nabla^2 w_1$ (via 4th-order finite differences on the 3D field) and $u_{\mathrm{FH}} = u + \frac{\hbar^2 \beta}{12 m_{\mathrm{H_2}}} \nabla^2 u$ via 3D FFT yields $\Delta f_1^{\mathrm{FH2}} = +0.100\text{--}+0.115\,\mathrm{kJ/mol}$ and $\Delta f_2^{\mathrm{FH2}} = +0.533\text{--}+0.680\,\mathrm{kJ/mol}$ in CS-II $5^{12}6^4$ ($250\text{--}150\,\mathrm{K}$). Inside the tight $5^{12}$ small cage, $\Delta f_1^{\mathrm{FH2}} = +0.171\text{--}+0.196\,\mathrm{kJ/mol}$ while $\Delta f_2^{\mathrm{FH2}}$ surges to \textbf{$+2.77\text{--}+4.03\,\mathrm{kJ/mol}$}, demonstrating quantitatively how zero-point quantum repulsion suppresses small-cage double occupancy.
+  \item \textbf{Ewald supercell finite-size sensitivity}: Comparing $M=8$ polar $\mathrm{CH_3Br}$ cages across CS-II $1\times 1\times 1$ (136 waters, $120.203 \pm 0.034\,\mathrm{kJ/mol}$) and $2\times 2\times 2$ (1,088 waters, $120.262 \pm 0.033\,\mathrm{kJ/mol}$) agrees within $1.2\sigma$ ($0.059\,\mathrm{kJ/mol}$); TS-I $1\times 1\times 1$ (172 waters, $121.103 \pm 0.055$), $1\times 1\times 2$ (344 waters, $120.965 \pm 0.065$), and $2\times 2\times 2$ (1,376 waters, $120.625 \pm 0.195$) remain mutually consistent within $M=8$ proton-disorder sampling scatter.
+\end{enumerate}
+
+\begin{table}[t]
+  \centering
+  \caption{Exp~F: Quantitative comparison with spherical LJD (CS-I $\mathrm{CH_4}$, $273.15\,\mathrm{K}$) and physical-model sensitivity checks for CS-II $\mathrm{H_2}$ and polar $\mathrm{CH_3Br}$.}
+  \label{tab:phys_sens}
+  \footnotesize
+  \setlength{\tabcolsep}{4pt}
+  \begin{tabular}{@{} >{\raggedright\arraybackslash}p{4.3cm} >{\raggedright\arraybackslash}p{4.6cm} >{\raggedright\arraybackslash}p{6.2cm} @{}}
+    \toprule
+    Validation / sensitivity test & Quantitative result & Physical interpretation \\
+    \midrule
+    CS-I $\mathrm{CH_4}$ (TraPPE, $273.15\,\mathrm{K}$): atomistic vs.\ all-shell LJD & $C_{12}: 2.341$ vs.\ $2.442\,\mathrm{MPa}^{-1}$ ($+0.096\,\mathrm{kJ/mol}$); $C_{14}: 6.361$ vs.\ $5.113\,\mathrm{MPa}^{-1}$ (\textbf{$-0.496\,\mathrm{kJ/mol}$}) & Spherical averaging underestimates oblate $5^{12}6^2$ $C_{14}$ by 20\% ($P_{\mathrm{diss}}: 6.14$ vs.\ $7.42\,\mathrm{MPa}$; exp.\ $2.56\,\mathrm{MPa}$~\citep{SloanKoh2008}). \\
+    CS-II $\mathrm{H_2}$ lattice $\pm 1\%$ ($250\,\mathrm{K}$, $200\,\mathrm{MPa}$, Leachman) & $\Delta f_1 = \pm 0.04$, $\Delta f_4 = \mp 1.95\,\mathrm{kJ/mol}$; $\langle n_{16}\rangle = 2.43 \to 2.59 \to 2.75$ & Steep wall repulsion makes high-loading $f_n$ ($n \ge 3$) sensitive to thermal expansion / guest swelling. \\
+    CS-II $\mathrm{H_2}$ $n_{\max} = 5$ & $p_5 = 0.0002$ ($250\,\mathrm{K}$), $0.0013$ ($150\,\mathrm{K}$) at $200\,\mathrm{MPa}$ & Truncation at $n_{\max}=4$ converges $\langle n_{16}\rangle$ to $< 0.002$ guests. \\
+    $\mathrm{H_2}$ EOS: Leachman vs.\ PR ($200\,\mathrm{MPa}$) & $\Delta\langle n_{16}\rangle = +0.10$ ($250\,\mathrm{K}$), $+0.11$ ($150\,\mathrm{K}$) & PR underpredicts $200\,\mathrm{MPa}$ $\mathrm{H_2}$ fugacity; fundamental EOS~\citep{Leachman2009} recommended at high $P$. \\
+    2nd-order Feynman--Hibbs ($\mathrm{H_2}$, $150\text{--}250\,\mathrm{K}$) & $5^{12}6^4$: $\Delta f_1 = +0.10\text{--}0.12$, $\Delta f_2 = +0.53\text{--}0.68$; $5^{12}$: $\Delta f_2 = \mathbf{+2.77\text{--}4.03\,\mathrm{kJ/mol}}$ & Quantum zero-point repulsion strongly suppresses double occupancy of small $5^{12}$ cages. \\
+    Ewald supercell size ($\mathrm{CH_3Br}$, $M=8$) & CS-II $1^3$ vs.\ $2^3$: $120.203 \pm 0.034$ vs.\ $120.262 \pm 0.033\,\mathrm{kJ/mol}$ & Periodic-image finite-size error ($< 0.06\,\mathrm{kJ/mol}$) is smaller than proton-disorder variance. \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+%======================================================================
+\section{Practical Guidelines, Modeling Assumptions, and Software Implementation}
+\label{sec:discussion}
+%======================================================================
+
+\subsection{Method-Selection Guidelines}
+\label{subsec:decision}
+
+Based on the benchmarks in Section~\ref{sec:benchmarks}, Table~\ref{tab:guidelines} summarizes recommended algorithms and default parameters by application regime. Because host 3D potential fields are guest-independent and can be serialized as compressed \code{.npz} archives (a few MB per cage at $h = 0.10\,\text{\AA}$), field-build overhead amortizes across $N_{\mathrm{guest}}$ candidates during screening, reducing effective evaluation time to a few seconds per molecule.
+
+\begin{table}[t]
+  \centering
+  \caption{Recommended algorithms and parameter choices for typical clathrate-hydrate calculation tasks.}
+  \label{tab:guidelines}
+  \footnotesize
+  \begin{tabular}{@{} >{\raggedright\arraybackslash}p{3.5cm} >{\raggedright\arraybackslash}p{4.0cm} >{\raggedright\arraybackslash}p{7.6cm} @{}}
+    \toprule
+    Target problem & Recommended method & Recommended settings and rationale \\
+    \midrule
+    Single occupancy of rigid polyatomic / polar guests ($T \lesssim 350\,\mathrm{K}$ default) & 6D separated-pilot stratified Sobol QMC ($g_1$) & $h = 0.10\,\text{\AA}$ (or $0.15\,\text{\AA}$ for fast screening), $N_{\mathrm{target}} = 10^6$, $R = 8$, $\Delta w_{\mathrm{act}} = 25\,\mathrm{kJ/mol}$ (widen for $T > 350\,\mathrm{K}$). Average over $M = 1\text{--}4$ cages (nonpolar) or $M = 8\text{--}16$ cages (polar/multipolar). \\
+    Monatomic double occupancy ($A+A$, $A+B$, tight cages) & 3D FFT convolution & $h = 0.15\text{--}0.20\,\text{\AA}$ ($20\text{--}90\,\mathrm{ms}$) gives $10^{-5}\,\mathrm{kJ/mol}$ grid accuracy with zero noise; ideal for crowded pairs ($\mathrm{CH_4+CH_4}$) and 2-body spatial density analysis. \\
+    Broad $T$-sweeps for monatomic $n = 2, 3, 4$ & 1-body-field IS-Histo ($T$-independent $g_n$) & Default $T_0 = 600\,\mathrm{K}$ evaluates $T \ge 150\,\mathrm{K}$ in $0.6\,\mathrm{ms}/T$. Lower $T_0$ to $250\text{--}300\,\mathrm{K}$ for cryogenic high-loading ($T \approx 100\,\mathrm{K}, n \ge 4$). \\
+    High-loading ladders ($n = 1 \dots 6$) / cryogenic $T$ & Field-guided SIS + field MCMC & Computes full occupancy ladder in one sweep. Use $N_{\mathrm{part}} = 4096\text{--}16384$ and 6--8 MCMC sweeps while verifying $\mathrm{ESS} \gtrsim 1\%$. \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{Modeling Assumptions and Future Extensions}
+\label{subsec:limitations}
+
+The present framework targets high numerical accuracy relative to the classical rigid-host, rigid-guest atomistic vdWP model Hamiltonian. As quantified in Section~\ref{subsec:exp_e}, extending predictions to quantitative experimental phase boundaries requires accounting for host lattice vibrations and guest-induced swelling~\citep{Tanaka1994} as well as quantum delocalization for light guests such as cryogenic $\mathrm{H_2}$~\citep{Feynman1965}. Both corrections pair naturally with our precomputed 3D field: lattice thermal expansion enters directly via density-parameterized fields, and second-order Feynman--Hibbs quantum corrections require only the Laplacian $\nabla^2 w_1(\vc{r})$ evaluated directly on the grid (demonstrated in Exp~F). Extension to multiple occupancy of nonspherical guests is likewise straightforward by embedding 6D rigid-body field lookups inside the SIS + MCMC moves.
+
+\subsection{Software Implementation and Usage Examples}
+\label{subsec:software}
+
+All algorithms formulated here are implemented in the \code{vdwp.cage} subpackage of the open-source Python library \code{vdwp} (\url{https://github.com/vitroid/vdwp}). Core computation depends solely on NumPy and SciPy, with GenIce2~\citep{Matsumoto2018} as an optional dependency for automated generation of periodic proton-disordered hydrate lattices. Because the package contains no custom compiled extensions, installation is straightforward via PyPI: \code{pip install "vdwp[cage]"}.
+
+Listing~\ref{lst:single} demonstrates constructing guest-independent 3D potential fields for multiple CS-II $5^{12}6^4$ cages and computing proton-disorder-averaged free energies of polar $\mathrm{CH_3Br}$ across temperatures. Precomputed fields can be persisted and reloaded via \code{field.save\_npz(...)} and \code{CagePotentialField.load\_npz(...)}.
+
+\begin{lstlisting}[style=pycode,caption={Multi-cage, multi-temperature single-occupancy 6D stratified Sobol QMC calculation for polar $\mathrm{CH_3Br}$ in CS-II $5^{12}6^4$.},label={lst:single}]
+from vdwp.cage import (
+    build_cage_potential_field, combine_cage_histograms,
+    extract_cage_environment, generate_tip4pice_lattice,
+    integrate_cage, make_ch3br_opls,
+)
+
+# 1. Generate a periodic proton-disordered CS-II TIP4P/Ice lattice
+lat = generate_tip4pice_lattice("CS2", seed=1)
+mol = make_ch3br_opls()
+
+# 2. Build guest-independent 3D fields and integrate 5^12 6^4 cages
+histos = []
+for idx in lat.cage_indices(16)[:4]:
+    env = extract_cage_environment(lat, idx)
+    field = build_cage_potential_field(env, spacing_aa=0.15)
+    histos.append(integrate_cage(field, mol, target_stage2_samples=262_144))
+
+# 3. Combine histograms and evaluate at arbitrary temperatures (< 1 ms)
+ens = combine_cage_histograms(histos)
+for T in (250.0, 273.15, 290.0):
+    f_cfg, se = ens.free_energy(T)
+    print(f"CH3Br T={T:6.2f} K : f_cfg = {f_cfg:.3f} +/- {se:.3f} kJ/mol")
+
+# 4. Persist a guest-independent 3D field for reuse with other guests
+field.save_npz("cs2_cage16.npz")
+\end{lstlisting}
+
+Listing~\ref{lst:multi} reloads the saved 3D potential field from Listing~\ref{lst:single} and reuses it across 3D FFT, IS-Histo, and SIS to compute $\mathrm{H_2}$ multiple-occupancy free energies and the grand-potential mean occupancy.
+
+\begin{lstlisting}[style=pycode,caption={Reloading and reusing the identical 3D potential field across the three $\mathrm{H_2}$ multiple-occupancy solvers and grand-potential occupancy evaluation.},label={lst:multi}]
+from vdwp import chempot
+from vdwp.cage import (
+    H2_MICHELS, CagePotentialField, cage_grand_potential_multi,
+    double_occupancy_fft, multi_occupancy_histogram, multi_occupancy_sis,
+)
+
+field = CagePotentialField.load_npz("cs2_cage16.npz")
+T = 250.0
+# Noise-free 2-body calculation via 3D FFT (also returns 2-body density)
+fft2 = double_occupancy_fft(field, H2_MICHELS, T)
+
+# Temperature-independent 3-body histogram g_3(W) via IS-Histo
+h3 = multi_occupancy_histogram(field, H2_MICHELS, n_guests=3, n_samples_per_rep=65_536)
+f3, se3 = h3.free_energy(T)
+
+# High-loading ladder n=1..4 in one sweep via SIS + MCMC
+sis = multi_occupancy_sis(field, H2_MICHELS, T, n_max=4, n_particles=4096)
+f_map = {1: fft2.f1_a_kj, 2: fft2.f2_kj, 3: sis.f_kj[3], 4: sis.f_kj[4]}
+
+# Grand potential and mean occupancy at gas fugacity f_gas = 200 MPa
+mu_cfg = chempot.ideal_gas_chemical_potential(T, 200e6)
+omega, n_mean, probs = cage_grand_potential_multi(T, mu_cfg, f_map)
+print(f"H2 @200 MPa: <n>={n_mean:.2f}, omega={omega:.3f} kJ/mol")
+\end{lstlisting}
+
+%======================================================================
+\section{Conclusions}
+\label{sec:conclusion}
+%======================================================================
+
+We have formulated, independently validated, and benchmarked a unified computational framework that removes the atomistic cage free-energy integration bottleneck in classical rigid-host van der Waals--Platteeuw theory. Its three main contributions are:
+\begin{enumerate}
+  \item Exploiting the single LJ oxygen site of standard rigid water models, we combined guest-independent 3D potential-field factorization (valid for arbitrary combining rules) with a nonlinear effective-distance transform ($s_{12}, s_6$), tricubic B-spline interpolation, 3D periodic Ewald summation, and a polyhedral wall convex-hull cage boundary. At $h = 0.10\,\text{\AA}$, this achieves RMS errors of $1.2\text{--}3.5\times 10^{-4}\,\mathrm{kJ/mol}$ in the thermally accessible region (relative RMS $\le 2.3\times 10^{-5}$ up to $500\,\mathrm{kJ/mol}$) and accelerates polar-molecule energy evaluations by 181--432$\times$ over direct + Ewald summation (26--139$\times$ end-to-end including field construction for a single guest).
+  \item Combining uniform $SO(3)/S^2$ orientation sampling, randomized 6D Sobol QMC, and separated-pilot two-stage stratification eliminates selection bias strictly while combining spatial stratification with QMC variance reduction (up to $\sim 500\times$ time-normalized variance speedup in roomy cavities and $\sim 23\times$ in tight 2.5\% pockets, verified unbiased to $0.04\sigma$ at $R=32$), making multi-cage proton-disorder ensemble averaging routine.
+  \item Three monatomic multiple-occupancy solvers (3D FFT convolution, temperature-independent IS-Histo, and field-guided SIS + MCMC) reuse the identical 3D field and were independently validated against analytical 1D-quadrature solutions and a non-circular Parseval 3D FFT reference for $n = 3$ ($9.6\,\mathrm{s}$). Double occupancy ($n=2$) is solved deterministically to $1.5\times 10^{-5}\,\mathrm{kJ/mol}$ in $19\,\mathrm{ms}$ alongside noise-free 2-body spatial probability densities, while SIS converges through 18-dimensional integrals ($n=6$ in the polyhedral sH $5^{12}6^8$ cavity) in $7.6\,\mathrm{s}$ (independently verified against IS-Histo up to $n=5$ and parameter sweeps).
+\end{enumerate}
+
+Released as part of the pure-Python \code{vdwp} library (\code{vdwp.cage} v0.3.1) relying only on NumPy and SciPy, this framework provides a practical, reproducible foundation for high-throughput screening of polyatomic and polar guest molecules and multicomponent clathrate hydrate phase-diagram calculations.
+
+\section*{Data and Code Availability}
+
+All cage free-energy integration algorithms described in this work are available under the MIT License in the \code{vdwp.cage} subpackage of the open-source Python library \code{vdwp} (\url{https://github.com/vitroid/vdwp}; PyPI package \code{vdwp}; v0.3.1, git tag \code{M2026C-v3} for this revised manuscript, and v0.3.0 / git tag \code{M2026C} for the initial preprint). All benchmark experiment scripts, numerical datasets, NIST Leachman $\mathrm{H_2}$ fugacity tables, and figure-generation routines for this manuscript are provided in the companion repository \code{M2026C} (\url{https://github.com/vitroid/M2026C}).
+
+\section*{Acknowledgments and Disclosure of Generative AI Use}
+
+This work was supported by JSPS KAKENHI (Grant No.~24K22187), the JSPS Program for Forming Japan's Peak Research Universities (J-PEAKS, Grant No.~JPJS00420230010), and computational resources provided by the Research Center for Computational Science, Okazaki, Japan (Project 26-IMS-C031). The author thanks Hideki Tanaka for insightful discussions on clathrate hydrate thermodynamics and phase diagrams. During the preparation of this study and technical preprint, the author collaborated with AI coding and writing assistants (Google Gemini and Anthropic Claude for internal critical review) for algorithm refinement, benchmark and plotting scripts, literature verification, and manuscript drafting. The author led the physical formulation and problem design, verified all equations, numerical results, figures, and cited references, and takes full responsibility for the scientific content of this work.
+
+\appendix
+\section{Force-Field Parameters and Reproducibility Metadata}
+\label{app:params}
+
+Tables~\ref{tab:ff_params} and~\ref{tab:meta_params} compile all intermolecular potential parameters, crystal supercell specifications, histogram settings, and random seeds required to reproduce every table and figure in this manuscript via \code{make bench-all figs}.
+
+\begin{table}[ht]
+  \centering
+  \caption{Intermolecular potential parameters and rigid geometries used across all benchmarks (Lorentz--Berthelot combining rules with TIP4P/Ice oxygen; $R_{\mathrm{LJ}} = 15.0\,\text{\AA}$ + continuum LRC).}
+  \label{tab:ff_params}
+  \scriptsize
+  \setlength{\tabcolsep}{3.0pt}
+  \resizebox{\textwidth}{!}{%
+  \begin{tabular}{@{}lllcccc@{}}
+    \toprule
+    Species & Site & Local coordinates $(x,y,z)$ $[\text{\AA}]$ & $\sigma$ $[\text{\AA}]$ & $\varepsilon$ $[\mathrm{kJ/mol}]$ & $q$ $[e]$ & Reference / notes \\
+    \midrule
+    TIP4P/Ice & O & $(0, 0, -0.0651)$ & 3.1668 & 0.88211 & 0.0000 & \citet{Abascal2005} \\
+              & H1, H2 & $(0, \pm 0.7570, +0.5208)$ & 0 & 0 & $+0.5897$ & $r_{\mathrm{OH}}=0.9572\,\text{\AA}$ \\
+              & M & $(0, 0, +0.0926)$ & 0 & 0 & $-1.1794$ & $d_{\mathrm{OM}}=0.1577\,\text{\AA}$ \\
+    \midrule
+    $\mathrm{H_2}$ & $\mathrm{H_2}$ & $(0, 0, 0)$ & 2.958 & 0.30514 & 0.0 & \citet{Michels1960} ($\varepsilon/\kB=36.7\,\mathrm{K}$) \\
+    $\mathrm{CH_4}$ (TraPPE) & C & $(0, 0, 0)$ & 3.730 & 1.23054 & 0.0 & $\varepsilon/\kB=148.0\,\mathrm{K}$ \\
+    $\mathrm{CH_4}$ (MT2022) & C & $(0, 0, 0)$ & 3.758 & 1.23553 & 0.0 & \citet{Matsumoto2022} ($148.6\,\mathrm{K}$) \\
+    $\mathrm{Br_2}$ (LJ) & Br1, Br2 & $(0, 0, \pm 1.140)$ & 3.600 & 1.41300 & 0.0 & $r_{\mathrm{BrBr}}=2.28\,\text{\AA}$ \\
+    $\mathrm{CO_2}$ (EPM2) & C & $(0, 0, 0)$ & 2.757 & 0.23388 & $+0.6512$ & \citet{Harris1995} \\
+                           & O1, O2 & $(0, 0, \pm 1.149)$ & 3.033 & 0.66937 & $-0.3256$ & $r_{\mathrm{CO}}=1.149\,\text{\AA}$ \\
+    $\mathrm{CH_3Br}$ (OPLS) & C & $(0, 0, 0)$ (pre-COM) & 3.500 & 0.27614 & $+0.05$ & $r_{\mathrm{CBr}}=1.939\,\text{\AA}$ \\
+                             & Br & $(0, 0, +1.939)$ & 3.470 & 1.96648 & $-0.23$ & $r_{\mathrm{CH}}=1.090\,\text{\AA}$ \\
+                             & H1--H3 & $C_{3v}$ ($\theta_{\mathrm{HCBr}}=107.7^\circ$) & 2.500 & 0.12552 & $+0.06$ & COM-centered in code \\
+    THF (5-site) & O & $(0.000, -1.196, 0)$ & 3.0676 & 0.75312 & $-0.50$ & Planar united-atom \\
+                 & $\mathrm{C_\alpha}$1, 2 & $(\pm 1.163, -0.397, 0)$ & 3.9833 & 0.47789 & $+0.25$ & ring ($\sigma_{\mathrm{rot}}=2$) \\
+                 & $\mathrm{C_\beta}$1, 2 & $(\pm 0.765, +1.079, 0)$ & 3.9833 & 0.47789 & $0.00$ & COM-centered in code \\
+    \bottomrule
+  \end{tabular}}
+\end{table}
+
+\begin{table}[ht]
+  \centering
+  \caption{Hydrate supercell specifications, discretization parameters, and random seeds used in Exp~A--F.}
+  \label{tab:meta_params}
+  \footnotesize
+  \setlength{\tabcolsep}{4pt}
+  \begin{tabular}{@{}lcccc@{}}
+    \toprule
+    Structure & Default supercell & $N_{\mathrm{water}}$ & Empty-hydrate $\rho$ $[\mathrm{g/cm}^3]$ & Wall counts $Z_{\mathrm{wall}}$ \\
+    \midrule
+    CS-I (\code{CS1}) & $2\times 2\times 2$ & 368 & 0.7928 & 12-hed: 20, 14-hed: 24 \\
+    CS-II (\code{CS2}) & $2\times 2\times 2$ & 1,088 & 0.7819 & 12-hed: 20, 16-hed: 28 \\
+    TS-I (\code{TS1}) & $1\times 1\times 2$ & 344 & 0.7907 & 12-hed: 20, 14-hed: 24, 15-hed: 26 \\
+    HS-I (\code{HS1}) & $2\times 2\times 2$ & 640 & 0.7892 & 12-hed: 20, 14-hed: 24 \\
+    sH (\code{HS3}) & $2\times 2\times 2$ & 544 & 0.7770 & 12-hed: 20, 20-hed: 36 \\
+    \midrule
+    \multicolumn{5}{@{}p{14.8cm}@{}}{%
+      \textbf{Global solver defaults}: Ewald $\alpha = 0.36\,\text{\AA}^{-1}$, $k$-space tolerance $10^{-8}$, real-space $\operatorname{erfc}$ argument $4.4$; single-occupancy histogram bin width $\Delta w = 0.05\,\mathrm{kJ/mol}$, window $100\,\mathrm{kJ/mol}$, $8^3$ coarse voxels, pilot $2 \times 2^6$ pts/voxel, inactive production $2^5$ pts/voxel, $\Delta w_{\mathrm{act}} = 25\,\mathrm{kJ/mol}$, $R = 8$ replicates; IS-Histo $\Delta W = 0.05\,\mathrm{kJ/mol}$, window $120\,\mathrm{kJ/mol}$, $T_0 = 600\,\mathrm{K}$, active support $w_1 \le w_{\min}+40\,\mathrm{kJ/mol}$. Lattice seed $= 1$ (Exp~A, B, D, E, F) and seeds $42, 43, \dots$ (Exp~C).
+    } \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\bibliographystyle{aipnum4-2}
+\bibliography{references}
+
+\end{document}

@@ -36,6 +36,7 @@ from vdwp.eos import pr_eos_mixture
 from vdwp.models import GuestParams
 
 OUT_JSON = Path(__file__).resolve().parents[1] / "data" / "exp_d_h2_isotherm_sh.json"
+LEACHMAN_JSON = Path(__file__).resolve().parents[1] / "data" / "h2_leachman2009_fugacity.json"
 
 # NIST critical constants for normal H2
 H2_EOS_PARAMS = GuestParams(
@@ -73,6 +74,7 @@ def build_hs3_20hedron_env(seed: int = 1, density_g_cm3: float = 0.777) -> tuple
 
 def main() -> None:
     results: dict = {}
+    leachman = json.loads(LEACHMAN_JSON.read_text(encoding="utf-8"))
 
     # === Part 1: CS-II H2 pressure-occupancy isotherms ===
     print("=== [1] CS-II H2 Occupancy Isotherms (T = 150, 200, 250 K; P = 1..300 MPa) ===")
@@ -82,9 +84,7 @@ def main() -> None:
     fld12 = build_cage_potential_field(env12, spacing_aa=0.10, ewald_alpha=0.36)
     fld16 = build_cage_potential_field(env16, spacing_aa=0.10, ewald_alpha=0.36)
 
-    # Precompute temperature-independent histograms for n=3, 4 in 16-hedron?
-    # Better: use exact FFT for n=1,2 and high-precision SIS at each T (150, 200, 250 K)
-    # so even T=150 K n=4 has zero proposal-temperature tail bias!
+    # Use deterministic 3D FFT for n=1,2 and high-precision SIS up to n_max=5 at each T
     pressures_mpa = [1.0, 2.0, 5.0, 10.0, 20.0, 40.0, 60.0, 80.0, 100.0, 130.0, 160.0, 200.0, 250.0, 300.0]
     temps = [150.0, 200.0, 250.0]
 
@@ -93,34 +93,46 @@ def main() -> None:
         fft12 = double_occupancy_fft(fld12, H2_MICHELS, T)
         fft16 = double_occupancy_fft(fld16, H2_MICHELS, T)
         sis16 = multi_occupancy_sis(
-            fld16, H2_MICHELS, T, n_max=4, n_particles=16384, n_replicates=8, mcmc_steps=8, seed=700 + int(T)
+            fld16, H2_MICHELS, T, n_max=5, n_particles=16384, n_replicates=8, mcmc_steps=8, seed=700 + int(T)
         )
         f12_map = {1: fft12.f1_a_kj, 2: fft12.f2_kj}
-        f16_map = {1: fft16.f1_a_kj, 2: fft16.f2_kj, 3: sis16.f_kj[3], 4: sis16.f_kj[4]}
+        f16_map = {1: fft16.f1_a_kj, 2: fft16.f2_kj, 3: sis16.f_kj[3], 4: sis16.f_kj[4], 5: sis16.f_kj[5]}
 
         rows = []
         for P_mpa in pressures_mpa:
-            f_pa = h2_fugacity_pa(T, P_mpa * 1e6)
-            mu_kj = chempot.ideal_gas_chemical_potential(T, f_pa)
-            om12, n12, p12 = cage_grand_potential_multi(T, mu_kj, f12_map)
-            om16, n16, p16 = cage_grand_potential_multi(T, mu_kj, f16_map)
-            # CS-II unit cell: 136 H2O, 16 small (5^12), 8 large (5^12 6^4)
+            # Primary: NIST Leachman (2009) fundamental H2 EOS; secondary: Peng-Robinson EOS
+            f_leach_pa = float(leachman[str(int(T))][str(P_mpa)]["fugacity_MPa"]) * 1e6
+            mu_leach_kj = chempot.ideal_gas_chemical_potential(T, f_leach_pa)
+            om12, n12, p12 = cage_grand_potential_multi(T, mu_leach_kj, f12_map)
+            om16, n16, p16 = cage_grand_potential_multi(T, mu_leach_kj, f16_map)
             h2_per_h2o = (16.0 * n12 + 8.0 * n16) / 136.0
             mass_h2 = h2_per_h2o * 2.01588
             wt_pct = 100.0 * mass_h2 / (mass_h2 + 18.01528)
+
+            f_pr_pa = h2_fugacity_pa(T, P_mpa * 1e6)
+            mu_pr_kj = chempot.ideal_gas_chemical_potential(T, f_pr_pa)
+            _, n12_pr, _ = cage_grand_potential_multi(T, mu_pr_kj, f12_map)
+            _, n16_pr, _ = cage_grand_potential_multi(T, mu_pr_kj, f16_map)
+            h2_per_h2o_pr = (16.0 * n12_pr + 8.0 * n16_pr) / 136.0
+            wt_pct_pr = 100.0 * (h2_per_h2o_pr * 2.01588) / (h2_per_h2o_pr * 2.01588 + 18.01528)
+
             rows.append(
                 {
                     "P_MPa": P_mpa,
-                    "fugacity_MPa": f_pa * 1e-6,
-                    "mu_kj": mu_kj,
+                    "fugacity_MPa": f_leach_pa * 1e-6,
+                    "fugacity_pr_MPa": f_pr_pa * 1e-6,
+                    "mu_kj": mu_leach_kj,
                     "n_mean_12": n12,
                     "n_mean_16": n16,
+                    "n_mean_12_pr": n12_pr,
+                    "n_mean_16_pr": n16_pr,
                     "omega_12_kj": om12,
                     "omega_16_kj": om16,
                     "p12": {str(k): v for k, v in p12.items()},
                     "p16": {str(k): v for k, v in p16.items()},
                     "h2_per_h2o": h2_per_h2o,
                     "h2_wt_pct": wt_pct,
+                    "h2_wt_pct_pr": wt_pct_pr,
                 }
             )
         cs2_isotherms[f"{int(T)}K"] = {
@@ -132,8 +144,9 @@ def main() -> None:
         }
         p200 = [r for r in rows if abs(r["P_MPa"] - 200.0) < 1e-6][0]
         print(
-            f"  T={T:5.1f} K: f16=[{f16_map[1]:.2f}, {f16_map[2]:.2f}, {f16_map[3]:.2f}, {f16_map[4]:.2f}] | "
-            f"@200 MPa: <n12>={p200['n_mean_12']:.2f}, <n16>={p200['n_mean_16']:.2f}, wt%={p200['h2_wt_pct']:.2f}%"
+            f"  T={T:5.1f} K: f16=[{f16_map[1]:.2f}, {f16_map[2]:.2f}, {f16_map[3]:.2f}, {f16_map[4]:.2f}, {f16_map[5]:.2f}] | "
+            f"@200 MPa Leachman: <n12>={p200['n_mean_12']:.2f}, <n16>={p200['n_mean_16']:.2f}, wt%={p200['h2_wt_pct']:.2f}% "
+            f"(PR: <n16>={p200['n_mean_16_pr']:.2f}, wt%={p200['h2_wt_pct_pr']:.2f}%)"
         )
     results["cs2_isotherms"] = cs2_isotherms
 

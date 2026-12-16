@@ -1,0 +1,794 @@
+\documentclass[11pt,a4paper]{ltjsarticle}
+
+% Layout and typography
+\usepackage[margin=22mm]{geometry}
+\usepackage{amsmath,amssymb,bm}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage[colorlinks=true,linkcolor=blue!60!black,citecolor=blue!60!black,urlcolor=blue!60!black]{hyperref}
+
+\graphicspath{{../figures/}}
+
+\renewcommand{\abstractname}{要旨}
+\renewcommand{\figurename}{図}
+\renewcommand{\tablename}{表}
+\renewcommand{\refname}{参考文献}
+\renewcommand{\lstlistingname}{リスト}
+
+\lstdefinestyle{pycode}{
+  language=Python,
+  basicstyle=\ttfamily\footnotesize,
+  keywordstyle=\color{blue!70!black}\bfseries,
+  commentstyle=\color{green!45!black}\itshape,
+  stringstyle=\color{orange!65!black},
+  backgroundcolor=\color{gray!7},
+  frame=single,
+  rulecolor=\color{gray!35},
+  frameround=tttt,
+  breaklines=true,
+  columns=fullflexible,
+  keepspaces=true,
+  showstringspaces=false,
+  xleftmargin=4pt,
+  xrightmargin=4pt,
+  aboveskip=8pt,
+  belowskip=8pt
+}
+
+% Helpful macros
+\newcommand{\kB}{k_{\mathrm{B}}}
+\newcommand{\fcfg}{f^{\mathrm{cfg}}}
+\newcommand{\Rcav}{R_{\mathrm{cav}}}
+\newcommand{\vc}[1]{\bm{#1}}
+\newcommand{\code}[1]{\texttt{#1}}
+
+\title{\Large\textbf{van der Waals--Platteeuw 理論のための\\高速かつ精密な全原子ケージ自由エネルギー積分法}\\[6pt]
+\normalsize\textit{Fast and Accurate Atomistic Cage Free-Energy Integration for van der Waals--Platteeuw Theory}}
+
+\author{松本 正和（Masakazu Matsumoto）\thanks{Email: \texttt{vitroid@gmail.com}}\\
+\small 岡山大学 異分野基礎科学研究所（〒700-8530 岡山市北区津島中3-1-1）}
+
+\date{{\the\year}年{\the\month}月{\the\day}日}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent
+van der Waals--Platteeuw（vdWP）理論によるクラスレート水和物の相平衡・構造選択性・多重占有の予測は、ゲストのケージ配置自由エネルギー $\fcfg_n(T)$ の算出が鍵となるが、従来の球対称近似では非球形・極性・多重占有を扱えず、直接 6 次元積分や分子動力学は計算負荷が過大であった。本論文では、温度非依存の 1 次元配置状態密度 $g(w)$ を軸に、古典的な剛体ホスト・剛体ゲスト全原子 vdWP モデルハミルトニアンに対する配置自由エネルギーを高い数値精度で秒〜ミリ秒計算する純 Python フレームワークを提案する。第 1 に、剛体水モデルの単一 Lennard-Jones 酸素サイトを利用してホスト相互作用を任意の混合則に対して数学的に厳密な形でゲスト非依存の 3 次元場（3 次元周期境界 Ewald 和およびケージ壁多面体凸包マスクを含む）へ分解し、有効距離変換＋3 次 B-spline により二乗平均平方根（RMS）誤差 $1.2\text{--}3.5\times 10^{-4}\,\mathrm{kJ/mol}$（$h=0.10\,\text{\AA}$）と極性分子評価の 181--432 倍高速化（単一ゲストの場構築込み end-to-end で 26--139 倍）を達成する。第 2 に、一様配向ランダム化 Sobol 準モンテカルロ法と、パイロット走査を最終推定量から完全分離した 2 段階層化積分により、選択バイアスを厳密にゼロに保ちつつ空間層化と QMC 分散削減を両立し、多ケージのプロトン無秩序平均を実用化する。第 3 に、同じ 3 次元場を再利用する単原子多重占有 3 解法（ノイズゼロ・スペクトル収束 3 次元高速フーリエ変換畳み込み [$n=2$, 19 ms・2 体密度]、重要度サンプリング・ヒストグラム $g_n(W)$、逐次重要度サンプリング＋マルコフ連鎖モンテカルロ法 [$n=1\dots 6$]）を統合する。解析解・1 次元求積ベンチマーク、非循環な決定論的 $n=3$ 3D FFT 参照値、全殻球対称 LJD、および CS-I・CS-II・TS-I・sH 水和物の文献値と物理モデル感度試験（格子定数・$n_{\max}$・高圧 $\mathrm{H_2}$ 状態方程式・2 次 Feynman--Hibbs 量子補正）で検証した全アルゴリズムは、オープンソースライブラリ \code{vdwp}（\code{vdwp.cage} v0.3.1）として公開している。
+\end{abstract}
+
+%======================================================================
+\section{序論}
+\label{sec:intro}
+%======================================================================
+
+クラスレート水和物（包接水和物）は、水素結合した水分子が形成する多面体ケージ（$5^{12}, 5^{12}6^2, 5^{12}6^3, 5^{12}6^4, 5^{12}6^8$ など）の内部にゲスト分子を包接して安定化する非化学量論結晶である\citep{SloanKoh2008}。ホスト水格子は氷則（Bernal--Fowler 則）を満たす膨大な数のプロトン配置をとるため、結晶中にはプロトン無秩序が存在する。また、各ケージのゲスト占有率は温度、圧力、および気相組成に応じて連続的に変化し、高圧水素ハイドレートなどでは 1 つのケージに複数のゲスト分子が入る多重占有も生じる\citep{Mao2002}。こうした相平衡、結晶構造選択性（立方構造 I 型 CS-I、立方構造 II 型 CS-II、正方構造 I 型 TS-I、六方構造 H 型 sH 間の競合）、および多重占有を記述する標準理論として、van der Waals--Platteeuw（vdWP）統計熱力学理論\citep{vdWP1959}および格子振動を取り入れた拡張理論\citep{Tanaka1994}が広く用いられてきた。
+
+vdWP 理論では、ホスト水格子とゲスト分子の微視的相互作用は、ケージ種 $c$ と占有数 $n$ ごとの配置自由エネルギー $\fcfg_{c,n}(T)$ へ集約される（単一占有では Langmuir 吸着定数 $C_c(T)$ と等価である）。したがって、$\fcfg_{c,n}(T)$ を精密に算出できれば、任意の温度、圧力、および多成分組成における相図の構築や、水和物の構造選択性解析および構造相転移を制御するゲスト分子の探索\citep{Matsumoto2011,Matsumoto2022}を高速かつ見通しよく行える。
+
+しかし、全原子モデルに基づく $\fcfg_{c,n}(T)$ の計算には長らく計算コストと物理的忠実性の間に大きな隔たりがあった。
+\begin{enumerate}
+  \item \textbf{球対称 Lennard-Jones--Devonshire（LJD）近似とセルポテンシャル法}：ケージ壁の水分子を球殻上に一様平均して 1 次元積分へ帰着させる LJD 近似\citep{SloanKoh2008}や、球平均セルポテンシャルを用いる手法\citep{Anderson2005}は高速である。しかし、非球形分子の配向自由度、極性分子と水プロトン配置の静電相互作用、プロトン無秩序によるケージ間のばらつき、およびゲスト間反発を伴う多重占有をそのままでは扱えない。
+  \item \textbf{全原子分子動力学（MD）およびモンテカルロ（MC）法}：MD 熱力学積分や拡張アンサンブル MC 法は格子柔軟性や全原子相互作用を直接取り込める\citep{Cao2002,Alavi2005,Alavi2006,Waage2017}。その反面、1 つの温度、ゲスト種、およびケージ構造の組合せにつき数時間から数日の計算時間が必要であり、多数の候補分子のスクリーニングや広範な相図構築には負荷が大きい。
+  \item \textbf{全原子剛体の 6 次元直接積分}：剛体水ケージ内でゲスト分子の並進 3 自由度と回転 3 自由度を直接数値積分する手法は、非球形分子や第一原理ポテンシャルによる高精度予測に用いられてきた\citep{Sun2005}（なお格子振動を伴う非球形ゲストについては、極小配置周りの調和・非調和振動展開を用いる定式化も提案されている\citep{Tanaka1994}）。しかし、空間格子とオイラー角の全数走査では非直線分子の配置数が数億点に達するうえ、各配置で水分子との直接ペア和 $O(N_{\mathrm{site}} N_{\mathrm{water}})$ を要する。さらに温度を変えるたびに積分をやり直す実装では、相図計算における温度掃引の負荷も大きくなる。
+\end{enumerate}
+
+多孔質結晶（ゼオライトや金属有機構造体 MOF）の吸着計算の分野では、ホスト格子との相互作用を 3 次元エネルギーグリッドとして事前計算し、3 次補間（Hermite 補間や 3 次多項式補間）で高速評価する手法が広く使われている\citep{June1990,Dubbeldam2016}。このグリッド補間パラダイムを踏まえ、本論文ではクラスレート水和物の vdWP 配置積分に特化した 4 つの要素——(i) 剛体水モデルの単一 LJ 酸素サイトを利用したゲスト非依存ホスト場分解、(ii) $r^{-12}$ リンギングを抑える有効距離変換とケージ壁多面体凸包マスク、(iii) 選択バイアスが厳密にゼロとなる分離パイロット 2 段階層化 6 次元 Sobol QMC、(iv) 同一 3 次元場を再利用する単原子多重占有 3 解法——を統合・検証する。
+
+本論文の目的は、単一占有の多原子・極性ゲストから単原子ゲストの多重占有までを一貫して高速かつ高精度に計算する全原子ケージ積分フレームワークを定式化し、独立参照値および物理モデル感度試験を通じて検証することである。第\ref{sec:formulation}節では統計力学的規約と直接 6 次元積分の計算課題を整理し、第\ref{sec:methods}節では 3 次元ポテンシャル場分解、分離パイロット層化 6 次元準モンテカルロ（QMC）法、および単原子多重占有の 3 解法を詳述する。第\ref{sec:benchmarks}節では 6 種類の検証実験（Exp A--F）により数値精度、収束性、物理モデル感度、および計算効率を定量的に示し、第\ref{sec:discussion}節では手法選択の指針、モデル前提、ならびにオープンソース実装と使用例を述べる。第\ref{sec:conclusion}節でまとめ、付録~\ref{app:params}に全分子の力場パラメータと再現性メタデータを収録する。
+
+%======================================================================
+\section{統計力学的定式化と直接 6 次元積分の課題}
+\label{sec:formulation}
+%======================================================================
+
+\subsection{配置分配関数と配置自由エネルギーの規約}
+\label{subsec:convention}
+
+温度 $T$（$\beta = 1 / (\kB T)$、モル単位系では $1/(RT)$）の平衡系を考える。剛体ゲスト分子の古典的運動エネルギーに由来する因子（熱 de Broglie 波長、主慣性モーメント、および分子の回転対称数 $\sigma_{\mathrm{rot}}$）は、気相とケージ包接相の間で厳密に相殺する。そこで本手法では、配向空間 $\mathcal{O}$（単原子では 1 点、直線分子では単位球面 $S^2$、非直線剛体では回転群 $SO(3)$）上の規格化一様平均 $\langle \cdots \rangle_{\vc{\Omega}}$ を用いて、\textbf{配置分配関数} $Z_1(\beta)$ および\textbf{配置自由エネルギー} $\fcfg_1(T)$ を次のように定義する：
+\begin{equation}
+  Z_1(\beta) = \int_{V_{\mathrm{cage}}} \left\langle e^{-\beta w(\vc{r}, \vc{\Omega})} \right\rangle_{\vc{\Omega}} \, d\vc{r} \quad [\mathrm{m}^3],
+  \qquad
+  \fcfg_1(T) = -\frac{1}{\beta} \ln\!\left(\frac{Z_1(\beta)}{V_0}\right) \quad [\mathrm{kJ/mol}].
+  \label{eq:z1_def}
+\end{equation}
+ここで $V_0 = 1\,\mathrm{m}^3$ は対数の引数を無次元化するための標準基準体積である。ケージ空洞の有効体積は $10^{-29}\,\mathrm{m}^3$ 程度であるため、$\fcfg_1(T)$ は $250\text{--}273\,\mathrm{K}$ で $+110\text{--}+135\,\mathrm{kJ/mol}$ 程度の正の値をとるが、この基準体積のオフセットは後述の大分配関数において $\mu^{\mathrm{cfg}}$ と厳密に相殺する。$w(\vc{r}, \vc{\Omega})$ は、ケージ中心を原点とする重心位置 $\vc{r}$ と配向 $\vc{\Omega}$ におけるホスト水格子とゲスト分子の相互作用エネルギーである。Langmuir 吸着定数は $C_c(T) = Z_1(\beta) / (\kB T)$ $[\mathrm{Pa}^{-1}]$ として直接得られる。
+
+同様に、$n$ 個の同種単原子（球対称）ゲスト分子が 1 つのケージを占有する場合の配置分配関数と配置自由エネルギーは、粒子の不可識別性因子 $1/n!$ を含めて次のように定義する：
+\begin{equation}
+  Z_n(\beta) = \frac{1}{n!} \int_{V_{\mathrm{cage}}^n}
+  \exp\!\left( -\beta \sum_{i=1}^n w_1(\vc{r}_i) - \beta \sum_{1 \le i < j \le n} u(|\vc{r}_i - \vc{r}_j|) \right)
+  d\vc{r}_1 \cdots d\vc{r}_n \quad [\mathrm{m}^{3n}],
+  \label{eq:zn_def}
+\end{equation}
+\begin{equation}
+  \fcfg_n(T) = -\frac{1}{\beta} \ln\!\left(\frac{Z_n(\beta)}{V_0^n}\right) \quad [\mathrm{kJ/mol}].
+  \label{eq:fn_def}
+\end{equation}
+ここで $w_1(\vc{r})$ は 1 体ゲストとホスト水格子の相互作用エネルギー、$u(r)$ はゲスト分子同士の 2 体 Lennard-Jones（LJ）相互作用エネルギーである。異種 2 分子による二重占有（$A + B$）では $1/n!$ を $1$ に置き換えればよい。
+
+気相フガシティ $f_{\mathrm{gas}}$ $[\mathrm{Pa}]$ に対応するモル配置化学ポテンシャルを $\mu^{\mathrm{cfg}}(T, f_{\mathrm{gas}}) = -RT \ln\!\left[\kB T / (f_{\mathrm{gas}} V_0)\right]$ $[\mathrm{kJ/mol}]$（$\kB T / f_{\mathrm{gas}}$ は分子あたりの理想気体体積 $[\mathrm{m}^3]$、$RT = N_{\mathrm{A}}\kB T$ はモル単位換算）と定義すると、無次元指数 $\beta\bigl(n\mu^{\mathrm{cfg}} - \fcfg_n(T)\bigr) = \ln\!\left[Z_n(\beta)(f_{\mathrm{gas}}/\kB T)^n\right]$ は $V_0$ に依存せず、ケージ大分配関数 $\Xi_c$、ケージあたりのグランドポテンシャル $\omega_c$、占有数確率 $p_n$、および平均占有数 $\langle n \rangle_c$ は回転対称数の補正を一切必要とせず次の統一式で書ける：
+\begin{equation}
+  \Xi_c(T, \mu^{\mathrm{cfg}}) = 1 + \sum_{n=1}^{n_{\max}} \exp\!\left[ \beta \bigl( n \mu^{\mathrm{cfg}} - \fcfg_n(T) \bigr) \right],
+  \qquad
+  \omega_c = -\frac{1}{\beta}\ln \Xi_c,
+  \qquad
+  \langle n \rangle_c = \sum_{n=1}^{n_{\max}} n \, p_n.
+  \label{eq:grand_partition}
+\end{equation}
+この規約は球対称 LJD 理論の標準表現と整合しており、多原子分子において気相側とケージ側で回転対称数 $\sigma_{\mathrm{rot}}$ の扱いが食い違う実装ミスを原理的に防ぐ。
+
+\subsection{温度非依存の 1 次元状態密度 $g(w)$ と直接 6 次元積分の課題}
+\label{subsec:legacy}
+
+式\eqref{eq:z1_def}の被積分関数は相互作用エネルギー $w$ のみに依存する。そのため、温度に依存しない 1 次元の配置状態密度（エネルギーヒストグラム）
+\begin{equation}
+  g(w) = \int_{V_{\mathrm{cage}}} \left\langle \delta\!\left( w - w(\vc{r}, \vc{\Omega}) \right) \right\rangle_{\vc{\Omega}} d\vc{r}
+  \quad [\mathrm{m}^3 / (\mathrm{kJ/mol})]
+  \label{eq:dos_def}
+\end{equation}
+をエネルギー幅 $\Delta w$（既定 $\Delta w = 0.05\,\mathrm{kJ/mol}$、エネルギー窓幅 $w_{\min}$ から $100\,\mathrm{kJ/mol}$、$T \ge 150\,\mathrm{K}$ でのビン離散化誤差 $O(\beta^2 \Delta w^2/24) < 10^{-4}\,\mathrm{kJ/mol}$）の離散ビン $\{w_b, g_b\}$ として一度だけ計算し保存しておけば、標本化されたエネルギー窓が妥当な温度範囲内の任意温度 $T$ における配置自由エネルギー、平均相互作用エネルギー $\langle w \rangle(T)$、および配置定積熱容量 $C_{v,\mathrm{cfg}}(T)$ は、対数領域の log-sum-exp 演算のみで数値安定かつ 1 ミリ秒未満に算出できる：
+\begin{equation}
+  \ln Z_1(\beta) = \ln \sum_b g_b e^{-\beta w_b}
+  = t_{\max} + \ln \sum_b \exp\!\left( \ln g_b - \beta w_b - t_{\max} \right),
+  \quad t_{\max} = \max_b (\ln g_b - \beta w_b),
+  \label{eq:logsumexp}
+\end{equation}
+\begin{equation}
+  p_b(\beta) = \frac{g_b e^{-\beta w_b}}{Z_1(\beta)}, \qquad
+  \langle w \rangle(T) = \sum_b p_b w_b, \qquad
+  C_{v,\mathrm{cfg}}(T) = \frac{\langle w^2 \rangle - \langle w \rangle^2}{R T^2}.
+  \label{eq:thermo_moments}
+\end{equation}
+
+しかし、この $g(w)$ を素朴な直接 6 次元格子積分（空間格子、オイラー角の全数グリッド、および水分子との直接ペア和）で構築しようとすると、次の 4 つの問題が生じる（表~\ref{tab:legacy_vs_new}）。
+\begin{enumerate}
+  \item \textbf{オイラー角グリッドの組合せ爆発と極への偏り}：空間格子間隔 $0.20\,\text{\AA}$ の各点でオイラー角 $(\theta, \phi, \psi)$ をたとえば $40 \times 80 \times 80$ 分割すると、1 空間点あたり $256{,}000$ 配向の直接ペア和が必要になる。16 面体内の活性空間点は $10^3$ 個規模に及ぶため総配置数は数億点に達する。さらにオイラー角の均等分割は極（$\theta \approx 0, \pi$）に計算点を過剰集中させ、計算効率の低下と離散化誤差を招く。
+  \item \textbf{エネルギー符号での打ち切りによる窮屈なケージの欠損}：探索範囲を絞るために $w_{\min} < 0$ の領域のみを探索して $w < 0$ の配置だけを集計する方法では、立体反発が支配的な狭いケージ（たとえば $5^{12}$ 中の $\mathrm{Br_2}$ やテトラヒドロフラン［THF］）でヒストグラムが空（0 点）になり、相図計算に必要な $\fcfg_{12}(T)$ が得られない。
+  \item \textbf{有限箱の直接静電和と単一プロトン配置による系統誤差}：有限の立方体箱に対する素朴な直接クーロン和（Ewald 和なし、長距離補正なし）は箱角方向に人工的な異方性を生む。さらに極性・多極子分子では、単一のプロトン配置スナップショットがアンサンブル平均から最大 $0.6\text{--}1.9\,\mathrm{kJ/mol}$ 乖離することがある（第\ref{subsec:exp_c}節で示す）。
+  \item \textbf{多重占有への拡張が困難}：$n$ 粒子多重占有は $3n$ 次元積分（$n=4$ で 12 次元、$n=6$ で 18 次元）となるため、直接格子積分は次元の呪いにより適用できない。
+\end{enumerate}
+
+\begin{table}[t]
+  \centering
+  \caption{素朴な直接 6 次元格子積分と本提案手法のアルゴリズム比較。}
+  \label{tab:legacy_vs_new}
+  \small
+  \begin{tabular}{@{}p{3.0cm}p{5.6cm}p{6.0cm}@{}}
+    \toprule
+    項目 & 直接 6 次元格子積分 & 本提案手法 \\
+    \midrule
+    ポテンシャル評価 & 配置ごとの直接ペア和 $O(N_{\mathrm{site}} N_{\mathrm{water}})$ & ゲスト非依存の 3D 場分解＋有効距離変換 3 次 B-spline $O(N_{\mathrm{site}})$ \\
+    長距離相互作用 & 有限箱の直接和（非 Ewald・長距離補正なし） & 3D 周期境界 Ewald 和＋連続体長距離補正（LRC） \\
+    ケージ境界 & $w_{\min}<0$ の局所探索打ち切り（狭ケージ欠損） & ケージ壁水酸素の多面体凸包マスク（$w \ge 0$ 保持・非球形ケージ対応） \\
+    配向・空間積分 & 均等格子＋オイラー角全数（$2.56\times 10^5$ 配向/点） & $SO(3)$/$S^2$ 一様配向＋ランダム化 Sobol QMC＋分離パイロット 2 段階層化 \\
+    統計誤差評価 & なし（決定的粗格子） & 独立 $R$ レプリカによる標準誤差（$\mathrm{SE}$） \\
+    プロトン無秩序 & 単一スナップショット & GenIce2 による任意 $M$ ケージ平均（annealed / quenched）と分散評価 \\
+    対応構造 & 固定のケージ座標ファイル & CS-I, CS-II, TS-I, 六方構造 I 型（HS-I）, sH の自動生成 \\
+    多重占有 & 未対応（$n=1$ のみ） & 3D FFT（$n=2$ ノイズゼロ・$n=3$ 決定的参照）/ 重要度サンプリング・ヒストグラム（$g_n$）/ 逐次重要度サンプリング＋マルコフ連鎖 MC（$n=1\dots n_{\max}$） \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+%======================================================================
+\section{提案アルゴリズムと設計}
+\label{sec:methods}
+%======================================================================
+
+提案手法の全体構成を図~\ref{fig:arch}に示す。まず GenIce2 \citep{Matsumoto2018} によって脱分極された周期境界のプロトン無秩序 TIP4P/Ice 超格子を生成し、対象ケージの中心を原点に配置する。次に、ホスト水格子のみに依存する 3 次元ポテンシャル場を一度だけ事前計算して保存する。以後の単一占有 6 次元 QMC 積分および単原子多重占有の 3 解法は、すべてこの事前計算場を共有して実行される。
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.98\textwidth]{fig1_architecture.pdf}
+  \caption{提案手法の全体構成。GenIce2 で生成した周期境界 TIP4P/Ice 格子からゲスト非依存の 3 次元ポテンシャル場（$s_{12}, s_6, \Phi_{\mathrm{elec}}$）を一度だけ構築して保存し、単一占有（層化 6 次元 Sobol QMC）および多重占有（3D FFT 畳み込み、IS-Histo、SIS＋MCMC）の各ソルバーで再利用する。}
+  \label{fig:arch}
+\end{figure}
+
+\subsection{ゲスト非依存の 3 次元ポテンシャル場分解}
+\label{subsec:field}
+
+候補ゲスト分子のスクリーニングや多成分混合ハイドレートの相図計算では、同一の水和物ケージに対して数十種のゲスト分子や多様な力場パラメータを評価する必要がある。そこで本手法では、ホスト水格子の寄与をゲストパラメータから完全に分離し、3 次元格子上で一度だけ事前計算する。
+
+\subsubsection{厳密な因子分解と滑らかな有効距離変換}
+TIP4P/Ice \citep{Abascal2005} をはじめとする標準的な剛体水モデルでは、LJ 相互作用を担う水側サイトは酸素原子 O の 1 種類のみである。そのため、$(\sigma_{a\mathrm{O}}, \varepsilon_{a\mathrm{O}})$ を決める\textbf{任意の混合則}——Lorentz--Berthelot 則（$\sigma_{a\mathrm{O}} = (\sigma_a + \sigma_{\mathrm{OO}})/2$, $\varepsilon_{a\mathrm{O}} = \sqrt{\varepsilon_a \varepsilon_{\mathrm{OO}}}$）、OPLS 幾何平均則（$\sigma_{a\mathrm{O}} = \sqrt{\sigma_a \sigma_{\mathrm{OO}}}$）、あるいはペア固有の相互作用パラメータ——の下で、任意の剛体多サイトゲスト分子（質量ゼロの仮想電荷点を含む）の全相互作用エネルギーは、ゲスト固有の係数 $(c_{12,a}, c_{6,a}, q_a)$ とホストのみに依存する 3 つの 3 次元スカラー場 $(\Phi_{12}, \Phi_6, \Phi_{\mathrm{elec}})$ の線形結合へ数学的に厳密に分解できる：
+\begin{equation}
+  w(\vc{r}, \vc{\Omega}) = \sum_{a \in \mathrm{guest}}
+  \left[
+    c_{12,a}\,\Phi_{12}(\vc{r}_a)
+    - c_{6,a}\,\Phi_{6}(\vc{r}_a)
+    + q_a\,\Phi_{\mathrm{elec}}(\vc{r}_a)
+  \right].
+  \label{eq:field_decomp}
+\end{equation}
+ここで $c_{12,a} = 4\varepsilon_{a\mathrm{O}}\sigma_{a\mathrm{O}}^{12}$、$c_{6,a} = 4\varepsilon_{a\mathrm{O}}\sigma_{a\mathrm{O}}^{6}$ であり、連続体長距離補正（LRC）を含む LJ 基底場は
+\begin{equation}
+  \Phi_{m}(\vc{r}) = \sum_{|\vc{r}_{\mathrm{O},j}| \le R_{\mathrm{LJ}}} |\vc{r} - \vc{r}_{\mathrm{O},j}|^{-m}
+  + \frac{4\pi \rho_{\mathrm{O}}}{(m - 3) R_{\mathrm{LJ}}^{m-3}}
+  \qquad (m \in \{12, 6\})
+  \label{eq:phi_lrc}
+\end{equation}
+で与えられる（$\rho_{\mathrm{O}}$ は水酸素の数密度、既定カットオフ $R_{\mathrm{LJ}} = 15.0\,\text{\AA}$）。ゼオライトや MOF で用いられるゲスト原子種別の 3 次元グリッド\citep{June1990,Dubbeldam2016}と異なり、式\eqref{eq:field_decomp}の分解を用いれば 1 回の場構築で任意の未知ゲスト分子・力場・混合則をそのまま評価できる（なお第\ref{sec:benchmarks}節のベンチマークでは比較の一貫性のため全分子で Lorentz--Berthelot 則を用い、\code{vdwp.cage} v0.3.1 は Lorentz--Berthelot 則と幾何平均則の両方をネイティブ実装している）。
+
+6 次元積分では数百万点に及ぶ配置のエネルギーを評価する必要があるため、これら 3 つのホスト固有スカラー場 $\Phi_{12}(\vc{r}), \Phi_6(\vc{r}), \Phi_{\mathrm{elec}}(\vc{r})$ をケージ空洞を覆う一様な 3 次元直交格子 $[-L, L]^3$（格子間隔 $h$）上で一度だけ事前計算しておく。任意の試行配置 $(\vc{r}, \vc{\Omega})$ の評価時には、ホスト水分子 $N_{\mathrm{water}}$ 個すべてに対するペア和を毎回計算する代わりに、各ゲストサイトの連続座標 $\vc{r}_a$ における場の値を事前計算済み格子からの局所的な 3 次 B-spline 補間によって求める。3 次 B-spline 補間は近傍 $4^3$ 格子点の参照のみで $O(1)$ 時間で完了するため、1 配置あたりの評価コストは超格子サイズや Ewald カットオフに依存しない $O(N_{\mathrm{site}})$ へと大幅に簡略化される。
+
+ただし、$\Phi_{12}, \Phi_6$ に対して 3 次 B-spline 補間をそのまま適用する際には重要な数値的工夫が必要である。$\Phi_{12}(\vc{r})$ はケージ壁の水酸素近傍で $|\vc{r}-\vc{r}_{\mathrm{O}}|^{-12}$ として急激に発散する。そのため、生の $\Phi_{12}, \Phi_6$ 格子へ直接 3 次 B-spline フィルタを適用すると、壁近傍の巨大値が大域的な B-spline 係数へ波及し（Runge / Gibbs リンギング）、ケージ内部のエネルギー評価まで数桁にわたり崩れる（第\ref{subsec:exp_a}節で検証する）。そこで本手法では、格子値を有効距離表現へ非線形変換した場
+\begin{equation}
+  s_{12}(\vc{r}) = \Phi_{12}(\vc{r})^{-1/12}, \qquad s_6(\vc{r}) = \Phi_6(\vc{r})^{-1/6}
+  \label{eq:smooth_transform}
+\end{equation}
+を構築する。壁酸素の近傍 $\vc{r} \to \vc{r}_{\mathrm{O},j}$ では $s_{12}(\vc{r}) \approx |\vc{r} - \vc{r}_{\mathrm{O},j}|$ と滑らかな線形関数へ正則化される。したがって、$s_{12}$ と $s_6$ の 3 次 B-spline 係数を一度だけ事前計算しておけば、任意配置の評価時に $\Phi_{12} = s_{12}^{-12}, \Phi_6 = s_6^{-6}$ と逆変換するだけで $O(h^4)$ の高次収束と $10^{-4}\,\mathrm{kJ/mol}$ 級の補間精度が得られる。さらに LJ 活性サイト（$\varepsilon_a > 0$）と電荷サイト（$q_a \neq 0$）を分けて評価することで、無電荷サイトの $\Phi_{\mathrm{elec}}$ 参照や仮想電荷サイトの $s_{12}, s_6$ 参照を省略する。
+
+\subsubsection{3 次元周期境界 Ewald 和と分離可能な逆空間和評価}
+静電ポテンシャル場 $\Phi_{\mathrm{elec}}(\vc{r})$ は、周期境界超格子内の全電荷（H1, H2, M サイト）に対する 3 次元 Ewald 和として厳密に評価する：
+\begin{equation}
+  \Phi_{\mathrm{elec}}(\vc{r}) = k_e \sum_{j}' q_j \frac{\operatorname{erfc}(\alpha |\vc{r}-\vc{r}_j|)}{|\vc{r}-\vc{r}_j|}
+  + \frac{4\pi k_e}{V_{\mathrm{cell}}} \sum_{\vc{k} \neq \vc{0}}
+  \frac{e^{-|\vc{k}|^2 / (4\alpha^2)}}{|\vc{k}|^2}
+  \operatorname{Re}\!\left[ S(\vc{k})\, e^{i \vc{k}\cdot\vc{r}} \right].
+  \label{eq:ewald}
+\end{equation}
+ここで $S(\vc{k}) = \sum_{j \in \mathrm{cell}} q_j e^{-i \vc{k}\cdot\vc{r}_j}$ は単位胞構造因子、$k_e = 1389.354576\,\mathrm{kJ}\cdot\text{\AA}/(\mathrm{mol}\cdot e^2)$ である。立方体グリッド $[-L, L]^3$ の最遠角（原点から距離 $\sqrt{3}L$）でも実空間打ち切り誤差 $\operatorname{erfc}(\alpha r) < 10^{-9}$ を満たすため、実空間取り込み半径を
+\begin{equation}
+  R_{\mathrm{real}} = \max\!\left( R_{\mathrm{LJ}},\; \sqrt{3}\,L + \frac{4.4}{\alpha} \right)
+  \label{eq:ewald_rcut}
+\end{equation}
+と設定する。逆空間和では、直交グリッド上の位相因子が $e^{i(k_x x + k_y y + k_z z)} = e^{i k_x x} e^{i k_y y} e^{i k_z z}$ と 1 次元配列の積に分離できる性質を利用し、$x$ スライスごとに最適化された線形代数ライブラリ（BLAS）による複素行列積 $(E_y \odot \vc{c}_x) E_z^{\top}$ で一括評価する。この分離により、複素指数関数の評価回数は $O(N^3 N_k)$ から $O(N N_k)$ へ減少し、逆空間和全体の構築時間が実空間和以下に収まる。
+
+\subsubsection{単一ケージの積分領域（ケージ壁多面体凸包マスク）}
+対象ケージの中心を座標原点 $\vc{r} = \vc{0}$ に置いているため、直交グリッド $[-L, L]^3$ の角はケージ中心から距離 $\sqrt{3}L$ に達し、水分子壁を越えて隣接ケージの空洞へ突出し得る。単一ケージ境界マスクを省くと、CS-II $5^{12}6^4$ 中の $\mathrm{CH_4+CH_4}$ で $-40.5\,\mathrm{kJ/mol}$ もの破滅的な隣ケージ漏れバイアスが生じる（第\ref{subsec:exp_a}節）。一方、素朴な内接球マスク $|\vc{r}| \le R_{\mathrm{min,wall}} - 0.60\,\text{\AA}$ は球形に近い CS-II $5^{12}, 5^{12}6^4$ ケージでは十分であるものの、扁平な $5^{12}6^2$ ケージや細長い sH $5^{12}6^8$ 20 面体（壁水距離 $4.74\text{--}6.64\,\text{\AA}$）では長軸側の有効領域を切り落としてしまう。
+
+クラスレート水和物の各ケージは最近接 $Z_{\mathrm{wall}}$ 個の水酸素原子（12・14・15・16・20 面体でそれぞれ $Z_{\mathrm{wall}} = 20, 24, 26, 28, 36$；全 5 構造で次殻との距離ギャップは $0.87\text{--}2.59\,\text{\AA}$ と明確に分離している）を頂点とする凸多面体である。そこで本手法では、これら $Z_{\mathrm{wall}}$ 個の壁酸素が形成する\textbf{多面体凸包（convex hull）}を単一ケージの定義域とする：
+\begin{equation}
+  V_{\mathrm{cage}} = \left\{ \vc{r} \in [-L, L]^3 \;:\; \vc{A}_{\mathrm{hull}}\,\vc{r} + \vc{b}_{\mathrm{hull}} \le \vc{0} \right\}.
+  \label{eq:hull_mask}
+\end{equation}
+ここで $(\vc{A}_{\mathrm{hull}}, \vc{b}_{\mathrm{hull}})$ は $36\text{--}68$ 個の外向き面法線不等式であり、既定の格子半幅 $L = \max(R_{\mathrm{min,wall}} - 0.55\,\text{\AA},\; \max_{j \in \mathrm{wall}}\|\vc{r}_{\mathrm{O},j}\|_\infty - 0.50\,\text{\AA})$（$h$ に丸め）により非球形空洞の全域を自動的に覆う。全 5 構造・11 ケージ種において式\eqref{eq:hull_mask}は隣接ケージ中心を一切含まず、sH $5^{12}6^8$ でもラディカル（Laguerre）Voronoi セルと有効数字 9 桁すべて一致する。$V_{\mathrm{cage}}$ 外は $w = +\infty$ と扱う。
+
+\subsection{ランダム化準モンテカルロ法と 2 段階の適応層化積分}
+\label{subsec:qmc}
+
+THF や $\mathrm{CH_3Br}$ のように大きく非対称な極性ゲスト分子がケージに入ると、エネルギーの低い配置は 6 次元配置空間のごく一部に強く局在する。さらに、ケージの局所電場は水分子のプロトン配置ごとに大きく異なるため、単一ケージを数秒で精密に積分できなければ多ケージ平均を実行できない。本手法では、並進 3 自由度と配向自由度（単原子 0 次元、直線分子 $S^2$ 2 次元、非直線剛体 $SO(3)$ 3 次元）の計 $d \in \{3, 5, 6\}$ 次元配置積分に対し、以下の 4 つの要素を組み合わせる。
+
+\begin{itemize}
+  \item \textbf{極集中のない一様配向サンプリング}：一様変数 $\vc{u} \in [0, 1)^d$ から、直線分子は $\cos\theta = 2u_4 - 1, \phi = 2\pi u_5$ で単位球面 $S^2$ 上へ一様写像する。非直線剛体は単位四元数による一様回転写像（Shoemake 法\citep{Shoemake1992}）
+  \begin{equation}
+    \vc{q} = \left(\sqrt{1-u_4}\sin(2\pi u_5),\; \sqrt{1-u_4}\cos(2\pi u_5),\; \sqrt{u_4}\sin(2\pi u_6),\; \sqrt{u_4}\cos(2\pi u_6)\right)
+  \end{equation}
+  を用いて 3 次元回転行列へ変換する。これにより、オイラー角で生じる極への点集中を完全に除ける。
+  \item \textbf{ランダム化準モンテカルロ法による高速収束と誤差評価}：通常の擬似乱数（モンテカルロ法）では 6 次元空間に点の密集と空白が偶然生じるため、積分誤差はサンプル数 $N$ に対し $O(N^{-1/2})$ でしか減らない。そこで本手法では、空間をムラなく均等に埋める準乱数列（Sobol 列）を用い、収束速度をほぼ $O(N^{-1})$ 近くまで高める。ただし素の Sobol 列は決定的な点列であるため、1 回の評価だけでは統計誤差（標準誤差 $\mathrm{SE}$）が求まらない。この問題を解決するため、点の均等な広がり方を保ったまま座標の 2 進桁をランダムに置換する手法（Owen スクランブリング\citep{Owen1995}）を独立に $R$ 回（既定 $R=8$）適用する。さらに球領域 $|\vc{r}| \le r_{\mathrm{samp}}$ を覆う粗ボクセル集合 $\{V_v\}_{v=1}^{N_{\mathrm{vox}}}$（各軸 8 分割）に対し、各ボクセル $v$ ごとに独立な一様ベクトル $\vc{\Delta}_v \in [0, 1)^d$ を加えて周期的に平行移動する（$\vc{u}' = (\vc{u} + \vc{\Delta}_v) \bmod 1$；Cranley--Patterson シフト\citep{Cranley1976}）。これにより、各ボクセル内の均等配置を保ったままボクセル間の相関を除き、$R$ 本の独立レプリカのばらつきから通常のモンテカルロ法と同等の不偏性と標準誤差 $\mathrm{SE}$ を得られる。
+  \item \textbf{分離パイロット 2 段階層化による厳密な選択バイアスゼロ化}：
+  Stage 1（探索パイロット走査）では独立シードによる専用パイロット（既定 2 レプリカ$\times 2^{m_1}$ 点/ボクセル、$m_1=6$）のみで全ボクセルの最小エネルギー $w_{\min}^{(1)}(v)$ と大域最小値 $w_{\mathrm{gmin}}$ を推定し、活性集合 $\mathcal{A}$ と非活性集合 $\mathcal{A}^c$ へ分割する：
+  \begin{equation}
+    \mathcal{A} = \left\{ v : w_{\min}^{(1)}(v) \le w_{\mathrm{gmin}} + \Delta w_{\mathrm{act}} \right\}
+    \qquad (\text{既定 } \Delta w_{\mathrm{act}} = 25.0\,\mathrm{kJ/mol}).
+  \end{equation}
+  \textbf{パイロット走査のサンプルは最終推定量から完全に破棄する。}Stage 2（本計算）ではパイロットと統計的に独立な $R$ 個のシードを用い、活性集合 $\mathcal{A}$（高密度 $2^{m_2}$ 点/ボクセル、目標 $N_{\mathrm{target}} = 2^{20}$）と非活性集合 $\mathcal{A}^c$（粗密度 $2^{m_{\mathrm{inact}}}$、既定 $m_{\mathrm{inact}} = 5$, 32 点/ボクセル）の\textbf{双方を独立に再評価}し、厳密な体積重み $V_{\mathrm{vox}}/2^{m_2}$ と $V_{\mathrm{vox}}/2^{m_{\mathrm{inact}}}$ で合成して $g_1(w)$ を構築する。層分割 $(\mathcal{A}, \mathcal{A}^c)$ が全本計算サンプルと完全に独立であるため、推定量 $\hat{Z}_1(\beta)$ は\textbf{すべての温度で数学的に厳密な選択バイアスゼロ}となる（$\mathcal{A}^c$ に Stage 1 を再利用する場合と異なり負のバイアスが残らない）。既定の $\Delta w_{\mathrm{act}}=25\,\mathrm{kJ/mol}$ および窓幅 $100\,\mathrm{kJ/mol}$ で分散が低く保たれる実用温度域は $T \lesssim 350\,\mathrm{K}$ であり、高温域では $\Delta w_{\mathrm{act}}$ を広げればよい。また $w \ge 0$ の配置を保持するため狭い $5^{12}$ ケージでも欠損しない。なお $R=8$ レプリカの SE 推定（自由度 7）の信頼性は第\ref{subsec:exp_b}節で $R=32$ により検証する。
+  \item \textbf{プロトン無秩序アンサンブル合成（annealed 平均と quenched 平均）}：$M$ 個の独立なプロトン配置ケージのヒストグラム $\{g^{(m)}(w)\}_{m=1}^{M}$ を同一ビン上で平均すると\emph{annealed}（分配関数）平均 $Z_{\mathrm{ann}}(\beta) = M^{-1}\sum_{m=1}^{M} Z^{(m)}(\beta)$・$\fcfg_{\mathrm{ann}} = -\beta^{-1}\ln(Z_{\mathrm{ann}}/V_0)$ が得られ、各ケージ自由エネルギーの算術平均として\emph{quenched}平均 $\fcfg_{\mathrm{quench}} = M^{-1}\sum_{m=1}^{M}\fcfg_{(m)}$ とケージ間標準偏差 $\sigma_{\mathrm{cage}}$ も同時に算出できる。プロトン配置が凍結した実在水和物（quenched 無秩序）の熱力学グランドポテンシャル平均 $\bar{\omega}_c = M^{-1}\sum_m \omega_c^{(m)}$ は、低占有極限（$\theta \ll 1$）では annealed 平均に、飽和極限（$\theta \to 1$）では quenched 平均に近づく。第\ref{subsec:exp_c}節では両者を併記して比較する。
+\end{itemize}
+
+\subsection{単原子ゲストの多重占有に対する 3 つの相補的解法}
+\label{subsec:multi}
+
+高圧下の $\mathrm{H_2}$、$\mathrm{Ar}$、$\mathrm{Ne}$、あるいは $\mathrm{CH_4+H_2}$ 混合ハイドレートでは、1 つのケージに 2 個から 6 個の単原子（球対称）ゲスト分子が同時に入り、ゲスト間の強い排除体積反発とケージ壁からの引力が競合する。本手法では、事前計算した 3 次元ポテンシャル場から 1 体ポテンシャル $w_1(\vc{r})$ を即座に復元し（多面体凸包マスク $V_{\mathrm{cage}}$ 外は $+\infty$）、ホストとのペア和を一切再計算せずに多重占有積分（式\eqref{eq:zn_def}）を次の 3 手法で解く。
+
+\subsubsection{手法 1：3D FFT による決定的畳み込み（$n=2$, 同種 $A+A$ および異種 $A+B$）}
+2 粒子（$n=2$）の 6 次元積分は、1 体ボルツマン重み $\rho_A(\vc{r}) = e^{-\beta (w_A(\vc{r}) - w_{A,\min})}$ および 2 体ボルツマン核 $K_{AB,\beta}(\Delta\vc{r}) = e^{-\beta (u_{AB}(|\Delta\vc{r}|) - u_{\min})}$（原点 $\Delta\vc{r}=\vc{0}$ で $0$）を用いた 3 次元畳み込み積分の内積に帰着する：
+\begin{equation}
+  Z_{AB}(\beta) = \frac{e^{-\beta(w_{A,\min}+w_{B,\min}+u_{\min})}}{s_{\mathrm{sym}}}
+  \int \rho_B(\vc{r}_2) \, (\rho_A * K_{AB,\beta})(\vc{r}_2) \, d\vc{r}_2.
+  \label{eq:fft_conv}
+\end{equation}
+ここで $s_{\mathrm{sym}} = 2$（同種 $A=B$）または $1$（異種 $A\neq B$）である。$N^3$ 格子上の離散畳み込みを、循環エイリアシングを完全に除くゼロパディング長 $N_{\mathrm{pad}} \ge 2N - 1$（高速 FFT 長）の実数高速フーリエ変換で計算する。これにより計算量は直接和の $O(N^6)$ から $O(N^3 \log N)$ へ下がり、サンプリングノイズがゼロの決定的解が得られる。
+
+本手法の重要な数理的性質は、格子間隔 $h$ に対する\textbf{スペクトル（超代数〜指数的）収束}である。多面体凸包領域 $V_{\mathrm{cage}}$ の内部でケージ壁に近づくと $w_1(\vc{r}) \to +\infty$ となるため、$\rho(\vc{r}) \to 0$ およびその高階微分が境界に向かって急激にゼロへ減衰する。その結果、Euler--Maclaurin の公式における境界微分項が事実上消失し、滑らかな（実解析的な）被積分関数に対する 3 次元台形則（格子和）は任意の代数次数を超える超代数・指数的収束を示す\citep{Trefethen2014}。副産物として、正規化された 2 体周辺確率密度
+\begin{equation}
+  p_B(\vc{r}_2) = \frac{\rho_B(\vc{r}_2)\,(\rho_A * K_{AB,\beta})(\vc{r}_2)}{\int \rho_B (\rho_A * K_{AB,\beta})\, d\vc{r}_2}
+  \label{eq:marginal_density}
+\end{equation}
+およびノイズゼロの 2 体平均相互作用エネルギー $\langle W_2 \rangle = \langle w_A \rangle + \langle w_B \rangle + \langle u_{AB} \rangle$ が同時に得られる。
+
+なお、3D FFT 畳み込み法の $n \ge 3$ への拡張性について述べると、$n=3$ では $K(\vc{r}_1-\vc{r}_2)K(\vc{r}_2-\vc{r}_3)K(\vc{r}_3-\vc{r}_1)$ の閉路が生じ、かつ非一様な壁ポテンシャル $w_1(\vc{r})$ が並進対称性を破るため単一の FFT には帰着しない。$n-2$ 粒子を有効格子点 $M_{\mathrm{in}}$ 点上に固定して残り 2 体を FFT 積分すると計算量は $O(M_{\mathrm{in}}^{\,n-2} N^3 \log N)$ となり $n \ge 4$ では指数発散する。一方で $n = 3$ に関しては、スペクトル収束する粗格子（$h = 0.25\text{--}0.20\,\text{\AA}$, $M_{\mathrm{in}} \approx 4{,}300\text{--}8{,}300$）上で Parseval の定理を用いることで $\vc{r}_1$ ごとに順方向実数 FFT 1 回のみで $3.6\text{--}9.6\,\mathrm{s}$ で計算可能であり、確率的 $n=3$ 解法の非循環な決定論的参照値として活用できる（第\ref{subsec:multi_bench}節）。日常的な多温度計算および $n \ge 3$ の高充填計算には以下の重要度サンプリング法を用いる。
+
+\subsubsection{手法 2：1 体ボルツマン場による重要度サンプリング（IS-Histo, $n \ge 2$）}
+単一占有の 1 次元状態密度 $g(w)$（式\eqref{eq:dos_def}）を $n \ge 2$ 粒子（同種・異種混合とも）へ一般化するため、$n$ 粒子配置の全相互作用エネルギー
+\begin{equation}
+  W(\vc{r}_1, \dots, \vc{r}_n) = \sum_{i=1}^n w_1(\vc{r}_i) + \sum_{1 \le i < j \le n} u(|\vc{r}_i - \vc{r}_j|)
+  \label{eq:wn_total}
+\end{equation}
+に対する温度非依存の 1 次元配置状態密度 $g_n(W)$ を次のように定義する（同種 $n$ 粒子では $s_{\mathrm{sym}} = n!$、多成分混合では $\prod_s n_s!$）：
+\begin{equation}
+  g_n(W) = \frac{1}{s_{\mathrm{sym}}} \int_{V_{\mathrm{cage}}^n}
+  \delta\!\left(W - W(\vc{r}_1, \dots, \vc{r}_n)\right)\, d\vc{r}_1 \cdots d\vc{r}_n
+  \qquad \bigl[\mathrm{m}^{3n}/(\mathrm{kJ/mol})\bigr].
+  \label{eq:gn_def}
+\end{equation}
+これをエネルギー幅 $\Delta W$（既定 $\Delta W = 0.05\,\mathrm{kJ/mol}$、窓幅 $120\,\mathrm{kJ/mol}$）の離散ビン $I_b = [W_b - \Delta W/2,\, W_b + \Delta W/2)$ ごとの配置体積 $g_{n,b} = \int_{I_b} g_n(W)\,dW$ として一度だけ構築し保存しておけば、標本化されたエネルギー窓内の温度 $T$ における $n$ 重占有の配置分配関数および自由エネルギーが 1 次元ラプラス変換で 1 ミリ秒未満に求まる：
+\begin{equation}
+  Z_n(\beta) = \int g_n(W)\, e^{-\beta W}\, dW \approx \sum_b g_{n,b}\, e^{-\beta W_b},
+  \qquad
+  \fcfg_n(T) = -\frac{1}{\beta}\ln Z_n(\beta).
+  \label{eq:zn_laplace}
+\end{equation}
+
+$g_{n,b}$ をケージ内の一様ランダムサンプリングで構築しようとすると、$n \ge 3$ では大半のサンプルが水壁や粒子間で衝突して $W$ が非常に大きくなり、熱力学的に重要な低エネルギー側のビンにほとんど点が落ちない。そこで本手法では、事前計算済み 3 次元場から得られる 1 体エネルギー $w_1(\vc{r}_c)$ を用い、高温側の参照温度 $T_0$（既定 $600\,\mathrm{K}, \beta_0 = 1/(RT_0)$）の区分一定 1 体提案分布を構築する：
+\begin{equation}
+  q_0(\vc{r}) = \frac{e^{-\beta_0 w_1(\vc{r}_c)}}{Z_{\mathrm{prop}}}
+  \quad (\vc{r} \in \text{活性セル } c),
+  \qquad
+  Z_{\mathrm{prop}} = h^3 \sum_{c \in \mathcal{C}_{\mathrm{act}}} e^{-\beta_0 w_1(\vc{r}_c)}
+  \quad [\mathrm{m}^3].
+  \label{eq:q0_prop}
+\end{equation}
+ここで $\mathcal{C}_{\mathrm{act}} = \{c : w_1(\vc{r}_c) \le w_{\min} + 40\,\mathrm{kJ/mol}\}$ は多面体空洞 $V_{\mathrm{cage}}$ 内の活性格子セル集合である。各レプリカのサンプル $m \in \{1, \dots, N_{\mathrm{samp}}\}$ は以下の手順で生成し集計する：
+\begin{enumerate}
+  \item 各粒子 $i = 1, \dots, n$ について、確率 $P(c) = h^3 e^{-\beta_0 w_1(\vc{r}_c)} / Z_{\mathrm{prop}}$ に従いセル $c_i$ を独立に選ぶ（累積分布関数の二分探索を用いる）。さらにセル中心 $\vc{r}_{c_i}$ へ幅 $h$ の一様連続ジッタリング $\vc{\delta}_i \in [-h/2, h/2)^3$ を加えて連続座標 $\vc{r}_i^{(m)} = \vc{r}_{c_i} + \vc{\delta}_i$ を生成する。この操作により、連続空間での同時提案確率密度は厳密に $Q_0(\vc{r}_{1:n}^{(m)}) = \prod_{i=1}^n q_0(\vc{r}_i^{(m)})$ となる。
+  \item 連続座標 $\vc{r}_i^{(m)}$ での 1 体エネルギー $w_1(\vc{r}_i^{(m)})$ を 3 次 B-spline で評価し、ゲスト間の 2 体相互作用 $u(|\vc{r}_i^{(m)} - \vc{r}_j^{(m)}|)$ を厳密 LJ 式で評価して全エネルギー $W^{(m)}$（式\eqref{eq:wn_total}）を得る。
+  \item 提案分布の偏りを厳密に打ち消す逆確率重み $\tilde{\omega}^{(m)} = \bigl[s_{\mathrm{sym}}\, N_{\mathrm{samp}}\, Q_0(\vc{r}_{1:n}^{(m)})\bigr]^{-1}$ を付けて、$W^{(m)}$ が属するエネルギービン $b$ へ積算する：
+  \begin{equation}
+    \hat{g}_{n,b} = \sum_{m=1}^{N_{\mathrm{samp}}} \tilde{\omega}^{(m)}\, \mathbf{1}_{I_b}\!\bigl(W^{(m)}\bigr),
+    \qquad
+    \ln \tilde{\omega}^{(m)} = \sum_{i=1}^n \ln Z_{\mathrm{prop},i} - \ln s_{\mathrm{sym}} - \ln N_{\mathrm{samp}}
+    + \beta_0 \sum_{i=1}^n w_1(\vc{r}_{c_i}^{(m)}).
+    \label{eq:is_logw}
+  \end{equation}
+\end{enumerate}
+この推定量の期待値は提案分布のサポート $\mathcal{S}$ 上で $\mathbb{E}_{Q_0}[\hat{g}_{n,b}] = s_{\mathrm{sym}}^{-1}\int_{\mathcal{S}^n} \bigl(\mathbf{1}_{I_b}(W)/Q_0\bigr)\, Q_0\, d\vc{r}_{1:n} = g_{n,b}$ となり、\textbf{参照温度 $T_0$ への依存性が厳密に相殺された温度非依存ヒストグラム $g_n(W)$} が得られる（サポート外 $w_1 > w_{\min}+40\,\mathrm{kJ/mol}$ の寄与が無視小な範囲で不偏）。さらに $n=4$ では配置体積が $[\mathrm{m}^{12}] \sim 10^{-120}$ と極めて小さく直接加算では浮動小数点アンダーフローを起こすため、最大対数重み $\ell_{\max} = \max_m \ln\tilde{\omega}^{(m)}$ でシフトした $\exp(\ln\tilde{\omega}^{(m)} - \ell_{\max})$ をビン集計し、$\ln\hat{g}_{n,b} = \ell_{\max} + \ln\sum_{m\in b}\exp(\ln\tilde{\omega}^{(m)} - \ell_{\max})$ として対数空間に保持する。独立な $R$ レプリカで実行すれば、式\eqref{eq:zn_laplace}の log-sum-exp 評価から多温度の $\fcfg_n(T)$ と標準誤差 $\mathrm{SE}$ が即座に得られる。
+
+\subsubsection{手法 3：1 体場を用いた逐次重要度サンプリングと MCMC（SIS, $n=1 \to n_{\max}$）}
+高充填（$n=4, 5, 6$）や極低温（$T \ll T_0$）では、$n$ 粒子を独立に同時提案する IS-Histo はゲスト間衝突による棄却や重み分散の増大を起こしやすい。そこで、$Z_1 \to Z_2 \to \dots \to Z_{n_{\max}}$ を 1 粒子ずつ逐次挿入する Sequential Importance Sampling（SIS）を導入する。$(k-1)$ 粒子の平衡アンサンブル $\{\vc{R}^{(m)}_{1:k-1}\}_{m=1}^{N_{\mathrm{part}}}$ に対し、$k$ 番目の粒子を 1 体場提案分布 $q_0(\vc{r})$ から提案すると、配置分配関数比 $Z_k / Z_{k-1}$ の不偏推定量は増分重み
+\begin{equation}
+  \alpha_k^{(m)} = \frac{Z_{\mathrm{prop}}}{k}\, \exp\!\left[ \beta_0 w_1(\vc{r}_{\mathrm{cell}}^{(m)}) - \beta \bigl( w_1(\vc{r}_k^{(m)}) + \sum_{j=1}^{k-1} u(|\vc{r}_k^{(m)} - \vc{r}_j^{(m)}|) \bigr) \right]
+  \label{eq:sis_inc}
+\end{equation}
+の標本平均 $\widehat{Z_k / Z_{k-1}} = N_{\mathrm{part}}^{-1}\sum_{m=1}^{N_{\mathrm{part}}} \alpha_k^{(m)}$ で与えられる。各ステップで有効標本サイズ比 $\mathrm{ESS} = (\sum \bar{w}_m^2)^{-1}/N_{\mathrm{part}}$ を監視しつつ低分散の系統リサンプリングを行い、直後に事前計算 3 次元場上でベクトル化した Metropolis マルコフ連鎖モンテカルロ（MCMC）法（既定 6--8 スイープ、$V_{\mathrm{cage}}$ 内に制限）を実行してアンサンブルの多様性を回復させる。1 回の実行で全占有ラダー $f_1, f_2, \dots, f_{n_{\max}}$ とレプリカ標準誤差が得られるが、$\mathrm{ESS} < 1\%$ の重み退化領域では SE の信頼性が低下するため、粒子数・MCMC スイープ数の増加または $n=2$ での 3D FFT 選択が推奨される。
+
+%======================================================================
+\section{検証と定量的ベンチマーク}
+\label{sec:benchmarks}
+%======================================================================
+
+すべてのベンチマークは Apple Silicon Mac 上で Python 3.14.3、NumPy 2.5.5、SciPy 1.18.1、および GenIce2 2.2.13.3 を用いた単一プロセス実行により計測した。
+
+\subsection{3 次元ポテンシャル場の精度、高エネルギー領域、およびマスク検証（Exp A）}
+\label{subsec:exp_a}
+
+\paragraph{Ewald 分割パラメータ $\alpha$ の不変性}
+TS-I 15 面体（$5^{12}6^3$, $h=0.20\,\text{\AA}$）において Ewald 分割パラメータ $\alpha = 0.32$ と $0.40\,\text{\AA}^{-1}$ の静電場を比較した。定数オフセットを除く全格子点上の空間偏差は標準偏差 $5.17 \times 10^{-7}\,\mathrm{kJ/(mol}\cdot e)$、最大偏差 $2.24 \times 10^{-6}\,\mathrm{kJ/(mol}\cdot e)$ であり、式\eqref{eq:ewald_rcut}のカットオフ設定により立方体最遠角まで高精度な周期境界静電場が構築されていることを確認した。
+
+\paragraph{有効距離変換（$s_{12}, s_6$）のアブレーション検証}
+TS-I 15 面体において、無極性単原子（$\mathrm{CH_4}$）、無極性直線（$\mathrm{Br_2}$）、四重極直線（$\mathrm{CO_2}$ EPM2 \citep{Harris1995}）、および極性 5 サイト非直線剛体（$\mathrm{CH_3Br}$ OPLS）の 4 分子を対象に、補間エネルギーと直接和＋Ewald 和の差を全 3 格子間隔 $h \in \{0.20, 0.15, 0.10\}\,\text{\AA}$ について比較した（$w_{\mathrm{exact}} < +20\,\mathrm{kJ/mol}$；図~\ref{fig:ablation}および表~\ref{tab:ablation}）。
+
+\begin{table}[t]
+  \centering
+  \caption{Exp A：TS-I 15 面体における補間手法別の二乗平均平方根（RMS；括弧内は最大）エネルギー誤差 $[\mathrm{kJ/mol}]$（$w_{\mathrm{exact}} < +20\,\mathrm{kJ/mol}$、全 4 分子・全 3 格子間隔）。}
+  \label{tab:ablation}
+  \footnotesize
+  \setlength{\tabcolsep}{4.5pt}
+  \begin{tabular}{@{}llccc@{}}
+    \toprule
+    格子間隔 $h$ & 分子モデル & 提案法：有効距離変換 & 有効距離変換 & 変換なし直接 \\
+    $[\text{\AA}]$ & ($N_{\mathrm{eval}}$) & ＋3 次 B-spline & ＋線形補間 & ＋3 次 B-spline \\
+    \midrule
+    0.20 ($39^3$) & $\mathrm{CH_4}$ (478)       & $2.55\times 10^{-3}$ ($1.96\times 10^{-2}$) & $4.63\times 10^{-1}$ & $1.09\times 10^{11}$ \\
+                  & $\mathrm{Br_2}$ (117)       & $3.89\times 10^{-3}$ ($1.75\times 10^{-2}$) & $8.21\times 10^{-1}$ & $6.98\times 10^{10}$ \\
+                  & $\mathrm{CO_2}$ (EPM2, 271) & $4.25\times 10^{-3}$ ($2.25\times 10^{-2}$) & $5.85\times 10^{-1}$ & $1.91\times 10^{12}$ \\
+                  & $\mathrm{CH_3Br}$ (207)     & $7.38\times 10^{-3}$ ($7.85\times 10^{-2}$) & $5.18\times 10^{-1}$ & $4.66\times 10^{12}$ \\
+    \midrule
+    0.15 ($51^3$) & $\mathrm{CH_4}$ (478)       & $6.11\times 10^{-4}$ ($5.28\times 10^{-3}$) & $2.44\times 10^{-1}$ & $5.71\times 10^{6}$ \\
+                  & $\mathrm{Br_2}$ (117)       & $1.08\times 10^{-3}$ ($5.92\times 10^{-3}$) & $4.60\times 10^{-1}$ & $9.04\times 10^{7}$ \\
+                  & $\mathrm{CO_2}$ (EPM2, 271) & $1.22\times 10^{-3}$ ($8.08\times 10^{-3}$) & $3.27\times 10^{-1}$ & $5.76\times 10^{10}$ \\
+                  & $\mathrm{CH_3Br}$ (207)     & $2.32\times 10^{-3}$ ($2.62\times 10^{-2}$) & $3.12\times 10^{-1}$ & $3.63\times 10^{9}$ \\
+    \midrule
+    0.10 ($77^3$) & $\mathrm{CH_4}$ (478)       & \textbf{$1.17\times 10^{-4}$} ($9.68\times 10^{-4}$) & $1.13\times 10^{-1}$ & $1.08\times 10^{0}$ \\
+                  & $\mathrm{Br_2}$ (117)       & \textbf{$1.91\times 10^{-4}$} ($9.42\times 10^{-4}$) & $2.05\times 10^{-1}$ & $1.61\times 10^{0}$ \\
+                  & $\mathrm{CO_2}$ (EPM2, 271) & \textbf{$2.02\times 10^{-4}$} ($1.81\times 10^{-3}$) & $1.41\times 10^{-1}$ & $1.47\times 10^{4}$ \\
+                  & $\mathrm{CH_3Br}$ (207)     & \textbf{$3.46\times 10^{-4}$} ($3.10\times 10^{-3}$) & $1.39\times 10^{-1}$ & $2.37\times 10^{4}$ \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+表~\ref{tab:ablation}に示す通り、生の $\Phi_{12}, \Phi_6$ に直接 3 次 B-spline を適用すると壁酸素近傍の $r^{-12}$ 特異点によるリンギングのため誤差が発散する。これに対し有効距離変換（式\eqref{eq:smooth_transform}）＋3 次 B-spline は理論通りの $O(h^4)$ 収束を示し、$h=0.10\,\text{\AA}$ では全 4 分子で RMS $1.17\text{--}3.46\times 10^{-4}\,\mathrm{kJ/mol}$ を達成する（線形補間比約 1,000 倍、直接補間比 4--8 桁改善）。
+
+\paragraph{高エネルギー反発領域と単一ケージ境界マスクの検証}
+立体反発の強い狭いケージでの補間精度を確認するため、$h=0.10\,\text{\AA}$ において TS-I $5^{12}6^3$ の $w \in [20, 100]$ および $[100, 500]\,\mathrm{kJ/mol}$ 領域を全 5 分子で検証したところ、絶対 RMS 誤差は $[20, 100]\,\mathrm{kJ/mol}$ で $4.3\times 10^{-4}\text{--}1.5\times 10^{-3}\,\mathrm{kJ/mol}$、$[100, 500]\,\mathrm{kJ/mol}$ で $2.3\text{--}7.4\times 10^{-3}\,\mathrm{kJ/mol}$（相対 RMS 誤差 $6.9\times 10^{-6}\text{--}2.3\times 10^{-5}$）に収まった。さらに強反発の CS-I $5^{12}$ ケージでも、$\mathrm{Br_2}$（$w_{\min}=49.1\,\mathrm{kJ/mol}$）と THF（$w_{\min}=349.2\,\mathrm{kJ/mol}$）の熱的に重要な領域で RMS 誤差 $7.8\times 10^{-4}$ および $2.9\times 10^{-4}\,\mathrm{kJ/mol}$（相対誤差 $1.5\times 10^{-5}, 8.0\times 10^{-7}$）を確認し、窮屈なケージの自由エネルギー（$\mathrm{Br_2}$: $204.69 \pm 0.16\,\mathrm{kJ/mol}$, THF: $439.1 \pm 2.4\,\mathrm{kJ/mol}$）に補間起因の異常がないことを実証した。
+
+また、単一ケージ境界マスクを省いた立方体グリッド $[-L, L]^3$ では隣接ケージへの角漏れにより $250\,\mathrm{K}$ で破滅的なバイアスが生じる（CS-II $5^{12}6^4$ の $\mathrm{H_2}$ で $-0.46$ [$n=1$]・$-2.77\,\mathrm{kJ/mol}$ [$n=2$]、$\mathrm{CH_4}$ で $-0.27$ [$n=1$]・\textbf{$-40.46\,\mathrm{kJ/mol}$} [$n=2$]）。一方、球形に近い CS-II $5^{12}, 5^{12}6^4$ では多面体凸包マスク（式\eqref{eq:hull_mask}）と内接球マスク（$\delta \in \{0.40, 0.60, 0.80\}\,\text{\AA}$）が $\le 1.1\times 10^{-5}\,\mathrm{kJ/mol}$ で一致するものの、非球形な sH $5^{12}6^8$ 20 面体（壁距離 $4.74\text{--}6.64\,\text{\AA}$）では内接球マスク（$R_{\mathrm{cav}}=4.14\,\text{\AA}$）が $r \le 5.21\,\text{\AA}$ の有効領域を切り落とし、$+0.010\,\mathrm{kJ/mol}$（$n=1$）、$+0.026\,\mathrm{kJ/mol}$（$n=2$）、最大 \textbf{$+0.138\,\mathrm{kJ/mol}$}（$n=5$）の系統誤差を生む。多面体壁凸包マスクは角漏れと異方性切り落としの双方を完全に防ぐ。
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.92\textwidth]{fig2_field_ablation.pdf}
+  \caption{Exp A：3 次元ポテンシャル場の補間アブレーション検証。(a) 格子間隔 $h$ に対する補間 RMS 誤差の収束比較、(b) $h=0.10\,\text{\AA}$ における 4 分子の配置別絶対残差。}
+  \label{fig:ablation}
+\end{figure}
+
+\subsection{単一占有の高速化、Ewald 感度、および $2\times 2$ サンプリングアブレーション（Exp B）}
+\label{subsec:exp_b}
+
+実装言語やポテンシャル条件の差を除いて評価するため、同一の周期境界 TIP4P/Ice ポテンシャル（$R_{\mathrm{LJ}}=15.0\,\text{\AA}$＋LRC＋3D Ewald 和）および同一のベクトル化 Python/NumPy/SciPy 環境上で、\textbf{Stage I（ポテンシャル評価：償却倍率と場構築込み end-to-end 倍率の双方）}および\textbf{Stage II（同一 3D 場上での公平な $2\times 2$ サンプリング要因分解）}を計測した（表~\ref{tab:single_bench}、図~\ref{fig:single_proton}(a),(b)）。
+
+\begin{table}[t]
+  \centering
+  \caption{Exp B (Stage I)：CS-II 16 面体（$81^3$ 格子、場構築 $14.62\,\mathrm{s}$ [$h=0.10\,\text{\AA}$] または $4.92\,\mathrm{s}$ [$h=0.15\,\text{\AA}$]；酸素 346 像、実空間電荷 2,358 像、厳格 Ewald $10^{-8}$ の逆空間ベクトル 10,359 本）における 1 配置評価時間と場構築込み end-to-end 高速化倍率。}
+  \label{tab:single_bench}
+  \scriptsize
+  \setlength{\tabcolsep}{3.0pt}
+  \begin{tabular}{@{}lccccccc@{}}
+    \toprule
+    分子モデル & サイト数 & \multicolumn{2}{c}{評価時間 $[\mu\mathrm{s/config}]$} & 評価 & $10^6$ 配置 $[\mathrm{s}]$ & End-to-end (1 分子) & 損益分岐 \\
+    \cmidrule(lr){3-4}
+     & (電荷) & 直接＋Ewald & 3D 場 & 倍率 & 直接 $\to$ 構築+評価 & $h=0.10$ / $0.15\,\text{\AA}$ & 配置数 \\
+    \midrule
+    $\mathrm{CH_4}$ (LJ)     & 1 (無) & 9.2     & 0.44 & \textbf{$21\times$}  & $9.2 \to 15.1$     & $0.6\times$ / $1.7\times$ & $1.67\times 10^6$ \\
+    $\mathrm{Br_2}$ (2-site) & 2 (無) & 15.1    & 0.88 & \textbf{$17\times$}  & $15.1 \to 15.5$    & $1.0\times$ / $2.6\times$ & $1.03\times 10^6$ \\
+    $\mathrm{CO_2}$ (EPM2)   & 3 (有) & 688.5   & 1.98 & \textbf{$348\times$} & $688.5 \to 16.6$   & \textbf{$41\times$ / $100\times$} & \textbf{$2.13\times 10^4$} \\
+    $\mathrm{CH_3Br}$ (OPLS) & 5 (有) & 1,095.1 & 3.23 & \textbf{$339\times$} & $1{,}095 \to 17.9$ & \textbf{$61\times$ / $134\times$} & \textbf{$1.34\times 10^4$} \\
+    THF (5-site)             & 5 (有) & 1,031.2 & 2.78 & \textbf{$371\times$} & $1{,}031 \to 17.4$ & \textbf{$59\times$ / $134\times$} & \textbf{$1.42\times 10^4$} \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\paragraph{Stage I：評価高速化、場構築込み総時間、および Ewald ベースライン感度}
+表~\ref{tab:single_bench}および図~\ref{fig:single_proton}(a)に示すように、3D 場 3 次 B-spline は 1 配置あたりの償却評価を無極性 LJ 分子で 17--21 倍、極性・多極子分子（$\mathrm{CO_2, CH_3Br}$, THF）で \textbf{339--371 倍} 高速化する。場構築コスト（$14.6\,\mathrm{s}$ [$h=0.10\,\text{\AA}$], $4.9\,\mathrm{s}$ [$h=0.15\,\text{\AA}$]）を含めた総時間で見ると、無極性分子の単発 100 万点計算（$h=0.10\,\text{\AA}$）では損益分岐が $1.0\text{--}1.7\times 10^6$ 配置となり直接和の方が速いが、$h=0.15\,\text{\AA}$ や複数分子スクリーニング・多重占有計算では 3D 場が優位となる。一方、極性分子では単一分子であっても場構築込み end-to-end で \textbf{41--61 倍}（$h=0.10\,\text{\AA}$）および \textbf{100--134 倍}（$h=0.15\,\text{\AA}$）高速であり、複数分子を同一ケージで評価すれば 339--371 倍の償却速度に近づく。さらに、直接 Ewald ベースラインを高速化寄りの標準精度（許容誤差 $10^{-6}$, $\alpha=0.30\,\text{\AA}^{-1}, N_k=3{,}904$）や粗精度（$10^{-5}$, $\alpha=0.25\,\text{\AA}^{-1}, N_k=1{,}703$）へ緩めて比較しても、THF に対する 3D 場補間はそれぞれ 1 評価あたり \textbf{231 倍}・\textbf{181 倍} 高速であり、単一分子の場構築込み end-to-end でも \textbf{34.5 倍／75.6 倍} および \textbf{26.2 倍／57.8 倍}（10 分子スクリーニングでは $>150$ 倍）の優位を維持した。
+
+\paragraph{Stage II：同一 3D 場上での公平な $2\times 2$ サンプリングアブレーションと $R=32$ 不偏性検証}
+同一の 3D 場と単一ケージ領域上で、\emph{層化}（層化なし球内直接標本 vs 分離パイロット 2 段階層化）と\emph{点列}（PRNG vs スクランブル Sobol QMC）を交差させた $2\times 2$ 要因分解を実施した（パイロット評価の全サンプル数・実行時間を含む、$R=8$ 反復；図~\ref{fig:single_proton}(b)）：
+\begin{itemize}
+  \item \textbf{CS-II $5^{12}6^4$ THF}（$N \approx 3.4\text{--}4.2\times 10^6$, $7.6\text{--}9.5\,\mathrm{s}$）：層化なし PRNG（$\mathrm{SE}=0.0422\,\mathrm{kJ/mol}$, $9.46\,\mathrm{s}$）に対し、層化なし Sobol 単独で $0.0230$（1.8 倍縮小）、層化 PRNG 単独で $0.0061$（$7.56\,\mathrm{s}$, 6.9 倍縮小）、両者を併用した提案法（層化 Sobol）は \textbf{$\mathrm{SE}=0.0021\,\mathrm{kJ/mol}$}（$7.55\,\mathrm{s}$）に到達し、層化 PRNG の上に Sobol がさらに 2.9 倍の SE 縮小（分散比 8.4 倍）、層化なし PRNG 比で時間換算約 500 倍の分散削減をもたらした。
+  \item \textbf{TS-I $5^{12}6^3$ $\mathrm{CH_3Br}$}（$N \approx 4.2\text{--}5.1\times 10^6$）：層化なし PRNG $0.0102$、層化なし Sobol $0.0038$、層化 PRNG $0.0085$ に対し、層化 Sobol は \textbf{$0.0019\,\mathrm{kJ/mol}$}（層化 PRNG 比 4.5 倍の SE 縮小・20 倍の分散削減）。
+  \item \textbf{TS-I $5^{12}6^3$ THF}（活性ボクセル 2.5\% の狭ポケット）：空間層化が支配的に効き、層化なし PRNG の $0.1248\,\mathrm{kJ/mol}$（$9.30\,\mathrm{s}$）から層化 Sobol の $0.0485\,\mathrm{kJ/mol}$（$2.67\,\mathrm{s}$、パイロット込みで約 23 倍のコスト削減）へ改善した。一方、急峻な立体障壁により層化 PRNG（$0.0483\,\mathrm{kJ/mol}$, $2.68\,\mathrm{s}$）と層化 Sobol はほぼ同等であり、狭ポケットでは空間層化が、滑らかに解像されたポケットでは Sobol QMC が追加の 3--4.5 倍の精度向上を担うという明確な役割分担が確認された。
+  \item \textbf{$R=32$ による厳密不偏性と SE 信頼性検証}：最も過酷な TS-I THF について $R=32$ 反復を実行したところ、$273.15\,\mathrm{K}$ で分離パイロット層化 Sobol（$126.943 \pm 0.037\,\mathrm{kJ/mol}$）と層化なし PRNG（$126.937 \pm 0.141\,\mathrm{kJ/mol}$）が $0.04\sigma$ で一致し、$500\,\mathrm{K}$ でも $1.6\sigma$ 以内（$263.332 \pm 0.020$ vs $263.163 \pm 0.101\,\mathrm{kJ/mol}$）で一致した。32 反復を 4 組の $R=8$ 群に分けた SE は $0.059\text{--}0.103\,\mathrm{kJ/mol}$（8 反復平均の経験標準偏差 $0.038\,\mathrm{kJ/mol}$ と整合）であり、自由度 7 の推定としての妥当性を確認した。
+\end{itemize}
+
+\subsection{プロトン無秩序によるケージ間ばらつき（Exp C）}
+\label{subsec:exp_c}
+
+GenIce2 で生成した独立な $M=16$ ケージ（CS-II $5^{12}6^4$：$2\times 2\times 2$ 超格子 1,088 水分子；TS-I $5^{12}6^3$：独立 2 シードの $1\times 1\times 2$ 超格子 各 344 水分子；$h=0.15\,\text{\AA}$, 各ケージ $N_{\mathrm{target}}=2^{18}$）上で 5 分子の $\fcfg_1(273.15\,\mathrm{K})$ を評価した（表~\ref{tab:proton_disorder}、図~\ref{fig:single_proton}(c)）。
+
+\begin{table}[t]
+  \centering
+  \caption{Exp C：プロトン無秩序アンサンブル（$M=16$ ケージ, $T=273.15\,\mathrm{K}$）における annealed 平均 $\fcfg_{\mathrm{ann}}$、quenched 平均 $\fcfg_{\mathrm{quench}}$（差 $>0.001$ の場合括弧内）、ケージ間標準偏差 $\sigma_{\mathrm{cage}}$（$M=16$ での相対標本不確かさ約 18\%）、レンジ、および単一ケージ QMC 標準誤差 $[\mathrm{kJ/mol}]$。}
+  \label{tab:proton_disorder}
+  \scriptsize
+  \setlength{\tabcolsep}{2.8pt}
+  \begin{tabular}{@{}lcccccccc@{}}
+    \toprule
+    分子モデル & \multicolumn{4}{c}{CS-II 16 面体（$5^{12}6^4, M=16$）} & \multicolumn{4}{c}{TS-I 15 面体（$5^{12}6^3, M=16$）} \\
+    \cmidrule(lr){2-5} \cmidrule(lr){6-9}
+     & $\fcfg_{\mathrm{ann}} \pm \mathrm{SE}$ & $\sigma_{\mathrm{cage}}$ & レンジ & $\mathrm{SE}_{\mathrm{QMC}}$ & $\fcfg_{\mathrm{ann}} \pm \mathrm{SE}$ & $\sigma_{\mathrm{cage}}$ & レンジ & $\mathrm{SE}_{\mathrm{QMC}}$ \\
+    \midrule
+    $\mathrm{CH_4}$ (LJ)     & $132.968\pm 0.004$ & 0.0143 & 0.050 & 0.0008 & $132.851\pm 0.008$ & 0.0308 & 0.101 & 0.0011 \\
+    $\mathrm{Br_2}$ (2-site) & $121.704\pm 0.011$ & 0.0431 & 0.147 & 0.0056 & $124.809\pm 0.032$ ($124.813$) & 0.1262 & 0.402 & 0.0155 \\
+    $\mathrm{CO_2}$ (EPM2)   & $131.822\pm 0.005$ & 0.0218 & 0.070 & 0.0045 & $131.732\pm 0.050$ ($131.741$) & \textbf{0.2003} & 0.614 & 0.0066 \\
+    $\mathrm{CH_3Br}$ (OPLS) & $120.314\pm 0.017$ & 0.0690 & 0.224 & 0.0100 & $121.076\pm 0.052$ ($121.085$) & \textbf{0.2080} & 0.786 & 0.0178 \\
+    THF (5-site)             & $109.541\pm 0.029$ ($109.544$) & \textbf{0.1178} & 0.423 & 0.0247 & $126.268\pm 0.129$ ($126.322$) & \textbf{0.5180} & \textbf{1.898} & 0.0599 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+無極性球形の $\mathrm{CH_4}$ では $\sigma_{\mathrm{cage}} = 0.014\text{--}0.031\,\mathrm{kJ/mol}$ と小さい一方、非対称な TS-I 15 面体では $\mathrm{CO_2}$ で $0.200$（レンジ $0.614$）、$\mathrm{CH_3Br}$ で $0.208$（レンジ $0.786$）、強双極子 THF では $0.518\,\mathrm{kJ/mol}$（レンジ \textbf{$1.898\,\mathrm{kJ/mol}$}；$M=16$ での $\sigma_{\mathrm{cage}}$ の標本不確かさは $[2(M-1)]^{-1/2} \approx 18\%$）に達する。したがって極性分子を単一スナップショットで評価すると大きな単一実現標本誤差（ケージ間ばらつき）を伴う。annealed 平均と quenched 平均の差は $\sigma_{\mathrm{cage}} \ll RT$ の多くの分子で $\le 0.009\,\mathrm{kJ/mol}$ に留まり、最も分散の大きい TS-I THF でも $+0.054\,\mathrm{kJ/mol}$（2 次キュムラント近似 $\beta \sigma_{\mathrm{cage}}^2/2 = 0.059\,\mathrm{kJ/mol}$ に近い値）であった。実測の総計算時間は、16 ケージの 3D 場構築（$h=0.15\,\text{\AA}$）に CS-II で $84.4\,\mathrm{s}$・TS-I で $50.7\,\mathrm{s}$、その場上での 16 ケージ$\times$5 分子（計 80 回の 6 次元積分）に約 $81\,\mathrm{s}$ であり、場構築込みでも 1 構造あたり 2.2--2.8 分で多ケージ平均が完了する。
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.98\textwidth]{fig3_single_and_proton_disorder.pdf}
+  \caption{Exp B および Exp C の結果。(a) 同一ポテンシャル・実行環境での直接＋Ewald 和と 3D 場 3 次 B-spline の評価時間比較（Stage I）、(b) 同一 3D 場上での公平な $2\times 2$ サンプリングアブレーション（パイロット時間込み、Stage II）、(c) $M=16$ ケージのプロトン無秩序標準偏差 $\sigma_{\mathrm{cage}}$ と単一ケージ内 QMC 標準誤差の対比。}
+  \label{fig:single_proton}
+\end{figure}
+
+\subsection{単原子多重占有の精度・計算時間比較と独立検証（Exp D）}
+\label{subsec:multi_bench}
+
+\paragraph{解析解・15 桁 1 次元求積による独立検証（3D 調和空洞＋LJ 対）}
+水格子モデルから完全に独立な検証として、等方 3 次元調和ポテンシャル $w_1(\vc{r}) = \frac{1}{2}\kappa r^2$（$\kappa=4.0\,\mathrm{kJ/(mol\cdot\text{\AA}^2)}$, $T=250\,\mathrm{K}$）と Michels $\mathrm{H_2}$ LJ 対ポテンシャル（解析解および 15 桁 1 次元求積により $f_1^{\mathrm{exact}}=139.896291\,\mathrm{kJ/mol}, f_2^{\mathrm{exact}}=286.560532\,\mathrm{kJ/mol}$）に対し本パイプラインを適用した。3D FFT の誤差は $n=1$ で $+2.0\times 10^{-6}\,\mathrm{kJ/mol}$（$r=4.0\,\text{\AA}$ のガウス裾打ち切り）、$n=2$ で $2.2\text{--}7.3\times 10^{-5}\,\mathrm{kJ/mol}$（$h=0.25\text{--}0.10\,\text{\AA}$）となり、QMC（$n=1$: $-0.0010\pm 0.0016$）、IS-Histo（$n=2$: $+0.0013\pm 0.0041$）、および SIS（$n=2$: $-0.0040\pm 0.0378\,\mathrm{kJ/mol}$）はいずれも $0.1\text{--}0.6\sigma$ 以内で一致した。
+
+\paragraph{3D FFT のスペクトル収束（$n=2$）と非循環な決定論的 3D FFT 参照値（$n=3$）}
+$\mathrm{H_2}$（Michels LJ \citep{Michels1960}）および $\mathrm{CH_4}$（TraPPE）を用い、CS-II 16 面体と 12 面体で $T=250\,\mathrm{K}$ の多重占有ベンチマークを行った（図~\ref{fig:multi_bench}、表~\ref{tab:fft_conv}、表~\ref{tab:multi_bench}）。CS-II $5^{12}6^4$ の $\mathrm{H_2+H_2}$ において、3D FFT は $h=0.20\,\text{\AA}$（\textbf{19.4 ms}）で $h=0.08\,\text{\AA}$ の格子参照値と $1.5\times 10^{-5}\,\mathrm{kJ/mol}$（小数第 5 位丸めで $0.00002\,\mathrm{kJ/mol}$）以内で一致し、$h=0.15\,\text{\AA}$（85.6 ms）以細では有効数字 8 桁（差 $<10^{-6}\,\mathrm{kJ/mol}$）が一致する。
+
+さらに $n=3$ での循環参照を完全に排除するため、1 粒子目を活性格子点 $M_{\mathrm{in}}$（$\rho > 10^{-8}\rho_{\max}$）に固定し残る 2 体を Parseval の定理による順方向 3D FFT で評価する\textbf{非循環な決定論的 $n=3$ 3D FFT 参照値}を計算した（Parseval 恒等式誤差 $6.2\times 10^{-16}\text{--}1.5\times 10^{-15}$）。その結果、$h=0.25\,\text{\AA}$（$M_{\mathrm{in}}=4{,}272$, $3.6\,\mathrm{s}$）で $f_3^{\mathrm{FFT}}=407.19044\,\mathrm{kJ/mol}$、$h=0.20\,\text{\AA}$（$M_{\mathrm{in}}=8{,}300$, $9.6\,\mathrm{s}$）で \textbf{$407.19014\,\mathrm{kJ/mol}$} を得た（格子差 $3.0\times 10^{-4}\,\mathrm{kJ/mol}$）。
+
+\begin{table}[t]
+  \centering
+  \caption{Exp D：CS-II 16 面体（$5^{12}6^4$, $T=250\,\mathrm{K}$）における $\mathrm{H_2}$ 二重占有 3D FFT 畳み込みの格子間隔収束。}
+  \label{tab:fft_conv}
+  \small
+  \begin{tabular}{@{}cccccc@{}}
+    \toprule
+    格子間隔 $h$ $[\text{\AA}]$ & 格子点数 & 場構築時間 $[\mathrm{s}]$ & FFT 時間 $[\mathrm{ms}]$ & $\fcfg_1$ $[\mathrm{kJ/mol}]$ & $\fcfg_2$ $[\mathrm{kJ/mol}]$ \\
+    \midrule
+    0.20 & $41^3$  & 2.41  & \textbf{19.4}  & 130.98985 & 266.80877 \\
+    0.15 & $55^3$  & 4.92  & \textbf{85.6}  & 130.98986 & 266.80879 \\
+    0.10 & $81^3$  & 14.64 & 236.0          & 130.98986 & 266.80879 \\
+    0.08 & $101^3$ & 27.34 & 587.2          & 130.98986 & 266.80879 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\paragraph{$n=2, 3, 4$ における 4 手法の比較}
+表~\ref{tab:multi_bench}および図~\ref{fig:multi_bench}(b)では、$n=2$（$266.80879$）および $n=3$（$407.19014\,\mathrm{kJ/mol}$）に非循環な決定論的 3D FFT 参照値を、$n=4$ には高精度 IS-Histo と SIS の逆分散統合値（$551.8638\,\mathrm{kJ/mol}$）を用いた。$n=2$ では IS-Histo が Naive MC 比 20 倍小さい SE を示し、$n=3$ では IS-Histo が決定論的 3D FFT 参照値と $0.4\sigma$ 以内（$+0.005 \pm 0.013\,\mathrm{kJ/mol}$）で一致しつつ Naive MC 比 18 倍の SE 縮小（分散比約 310 倍）を達成した。$n=4$ では Naive MC が $+4.96\,\mathrm{kJ/mol}$ の大きなバイアス（$\mathrm{SE}=1.67$）を生じるのに対し、IS-Histo は $5.20\,\mathrm{s}$ で $\mathrm{SE}=0.070\,\mathrm{kJ/mol}$（Naive 比 24 倍小さい SE）の温度非依存 $g_4(W)$ を与え、SIS は $0.19\text{--}0.65\,\mathrm{s}$ で全ラダー $n=1\dots 4$ を $\mathrm{SE}=0.15\text{--}0.27\,\mathrm{kJ/mol}$（$N_{\mathrm{part}}=16{,}384$ で $0.06\,\mathrm{kJ/mol}$）で計算する。
+
+\begin{table}[t]
+  \centering
+  \caption{Exp D：CS-II 16 面体（$T=250\,\mathrm{K}, R=8$ 反復）における $\mathrm{H_2}$ 多重占有 4 手法の比較（*SIS は $n=1\dots 4$ 全ラダー合計時間；$n=2, 3$ の参照値は非循環な決定論的 3D FFT）。}
+  \label{tab:multi_bench}
+  \scriptsize
+  \setlength{\tabcolsep}{3.0pt}
+  \begin{tabular}{@{}clccccl@{}}
+    \toprule
+    $n$ & 手法 & 総サンプル / 粒子数 & 時間 $[\mathrm{s}]$ & $\fcfg_n \pm \mathrm{SE}$ $[\mathrm{kJ/mol}]$ & 参照値差 $[\mathrm{kJ/mol}]$ & 備考 \\
+    \midrule
+    \textbf{2} & \textbf{3D FFT ($h=0.20$)} & $41^3$ 格子 & \textbf{0.019} & \textbf{266.80877} (ノイズ 0) & \textbf{$-0.00002$} & 決定的・ノイズゼロ \\
+    2 & Naive 一様 MC & $2.10\times 10^6$ & 2.192 & $266.8240 \pm 0.0255$ & $+0.0152$ & 3D 場利用 \\
+    2 & \textbf{IS-Histo} & $2.10\times 10^6$ & 2.485 & $266.8055 \pm 0.0013$ & $-0.0033$ & SE 1/20；$g_2(W)$ \\
+    2 & \textbf{SIS} & $4096\times 8$ & 0.652* & $266.8163 \pm 0.0100$ & $+0.0075$ & $\mathrm{ESS}=20.7\%$ \\
+    \midrule
+    \textbf{3} & \textbf{3D FFT ($h=0.20$)} & $41^3$ ($M_{\mathrm{in}}=8300$) & 9.6 & \textbf{407.1901} (ノイズ 0) & $0.000$ (ref) & 非循環 Parseval FFT \\
+    3 & Naive 一様 MC & $2.10\times 10^6$ & 3.419 & $407.537 \pm 0.229$ & $+0.347$ & 高分散 \\
+    3 & \textbf{IS-Histo} & $2.10\times 10^6$ & 3.753 & $407.195 \pm 0.013$ & $+0.005$ & SE は Naive の 1/18 \\
+    3 & \textbf{SIS} & $16384\times 8$ & 2.527* & $407.258 \pm 0.036$ & $+0.068$ & $\mathrm{ESS}=4.4\%$ \\
+    \midrule
+    4 & Naive 一様 MC & $2.10\times 10^6$ & 4.721 & $556.82 \pm 1.67$ & \textbf{$+4.96$} & 大きく発散 \\
+    4 & \textbf{IS-Histo} & $2.10\times 10^6$ & 5.202 & $551.94 \pm 0.07$ & $+0.080$ & SE 1/24；$g_4(W)$ \\
+    4 & \textbf{SIS} & $1024\times 8$ & \textbf{0.191}* & $551.85 \pm 0.27$ & $-0.013$ & 0.2 s で全ラダー \\
+    4 & \textbf{SIS} & $4096\times 8$ & \textbf{0.652}* & $551.94 \pm 0.15$ & $+0.077$ & $\mathrm{ESS}=0.91\%$ \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\paragraph{窮屈な二重占有および異種二重占有における 3D FFT の優位性}
+図~\ref{fig:multi_bench}(c)に示すように、CS-II 12 面体中の $\mathrm{H_2+H_2}$ では 3D FFT（$h=0.10\,\text{\AA}$）が $99.4\,\mathrm{ms}$ でノイズゼロの格子解 $289.4397\,\mathrm{kJ/mol}$ を返す一方、SIS は $\mathrm{ESS}=0.06\%$ まで退化して $-0.376 \pm 0.307\,\mathrm{kJ/mol}$ ずれる（$\mathrm{ESS} < 1\%$ で注意が必要な典型例）。さらに窮屈な $\mathrm{CH_4+CH_4}$（CS-II 16 面体）でも 3D FFT は $199\,\mathrm{ms}$ で $282.0708\,\mathrm{kJ/mol}$ を与え、異種二重占有 $\mathrm{CH_4+H_2}$ でも $262.11606\,\mathrm{kJ/mol}$ が IS-Histo（$262.1249 \pm 0.0184$）と $0.009\,\mathrm{kJ/mol}$ 以内で一致し、$A\leftrightarrow B$ 対称性誤差は機械精度（$0.00\,\mathrm{kJ/mol}$）であった。
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.98\textwidth]{fig4_multi_occupancy_benchmark.pdf}
+  \caption{Exp D：多重占有ベンチマーク結果（$T=250\,\mathrm{K}$）。(a) 3D FFT の格子間隔 $h$ に対する収束と実行時間、(b) 非循環な決定論的 3D FFT 参照値（$n=2, 3$）を用いた 4 手法の精度と計算時間、(c) 窮屈な二重占有（CS-II $5^{12}$, $\mathrm{H_2+H_2}$）の比較。}
+  \label{fig:multi_bench}
+\end{figure}
+
+\subsection{多温度評価、$\mathrm{H_2}$ 等温線、および sH 高充填ラダー（Exp E）}
+\label{subsec:exp_d}
+
+\paragraph{1 つのヒストグラム $g_n(W)$ からの多温度評価と適用限界}
+CS-II 16 面体で参照温度 $T_0 = 600\,\mathrm{K}$ を用いて一度だけ構築した 3 本のヒストグラム（$n=2,3,4$; 総サンプル $2.1\times 10^6$）から $T = 100\text{--}300\,\mathrm{K}$ を 1 温度あたり合計 \textbf{0.58 ms} で評価した（図~\ref{fig:isotherms}(a)）。独立な各温度 3D FFT（$n=2$）および SIS（$n=3,4$）と比べ、$n=2$ は差 $0.0002\text{--}0.0042\,\mathrm{kJ/mol}$、$n=3$ は差 $0.007\text{--}0.056\,\mathrm{kJ/mol}$、$n=4$ は $150\text{--}300\,\mathrm{K}$ で差 $0.07\text{--}0.16\,\mathrm{kJ/mol}$（SE 範囲内）で一致した一方、$100\,\mathrm{K}$ の $n=4$ では低エネルギー裾の標本不足から $+0.63 \pm 0.25\,\mathrm{kJ/mol}$ の偏りが生じた。極低温高充填域では $T_0$ を下げるか SIS を選ぶべきである。
+
+\paragraph{CS-II $\mathrm{H_2}$ ハイドレートの等温線（NIST Leachman EOS と $n_{\max}=5$ 収束確認）}
+実在常水素のフガシティを NIST 標準の Leachman ら\citep{Leachman2009}の基礎 Helmholtz 状態方程式（および比較用の Peng--Robinson 状態方程式\citep{Peng1976}）で評価し、$f_1\text{--}f_5$（$5^{12}6^4$ で $n_{\max}=5$、$5^{12}$ で $n_{\max}=2$）から $T=150, 200, 250\,\mathrm{K}$, $P=1\text{--}300\,\mathrm{MPa}$ の等温線を求めた（図~\ref{fig:isotherms}(b)）。$P = 200\,\mathrm{MPa}$（Leachman EOS）では、$250\,\mathrm{K}$ で $\langle n_{12}\rangle = 0.98, \langle n_{16}\rangle = 2.59$（$2.91\,\mathrm{wt\%}$）、$200\,\mathrm{K}$ で $\langle n_{12}\rangle = 1.00, \langle n_{16}\rangle = 2.98$（$3.17\,\mathrm{wt\%}$）、$150\,\mathrm{K}$ で $\langle n_{12}\rangle = 1.00, \langle n_{16}\rangle = 3.51$（$3.50\,\mathrm{wt\%}$）となった。$n_{\max}=4$ 打ち切りは $150\,\mathrm{K}\cdot 200\,\mathrm{MPa}$ でも $p_5 = 0.0013$（$\Delta\langle n_{16}\rangle = +0.002$）と十分に収束している。Peng--Robinson 状態方程式では $150\,\mathrm{K}\cdot 200\,\mathrm{MPa}$ のフガシティを約 2 倍過小評価するため、$\langle n_{16}\rangle$ が $0.10\text{--}0.11$ 分子低く出る（$2.49, 2.87, 3.40$）。これらの結果は、高圧中性子回折実験\citep{Lokshin2004}（小ケージ 1 重占有、大ケージ 2--4 重占有・$180\text{--}200\,\mathrm{K}$ 以下でほぼ 4 重占有）および MD・熱力学研究\citep{Alavi2005,Strobel2009}と半定量的に整合する（格子膨張および量子補正の影響は第\ref{subsec:exp_e}節で定量評価する）。
+
+\paragraph{sH 20 面体 $5^{12}6^8$ での $n=1\dots 6$ 高充填ラダー（多面体凸包と SIS 収束性）}
+強い異方性をもつ sH 20 面体 $5^{12}6^8$（$\rho=0.777\,\mathrm{g/cm}^3$、壁水 36 個の距離 $4.74\text{--}6.64\,\text{\AA}$、多面体凸包格子 $111^3, L=5.50\,\text{\AA}$）において $T=250\,\mathrm{K}$ の $n=1\dots 6$（最大 18 次元積分）を評価した（図~\ref{fig:isotherms}(c)）：
+\begin{itemize}
+  \item $n=2$ では 3D FFT（$262.8479\,\mathrm{kJ/mol}$, $799\,\mathrm{ms}$）、IS-Histo（$262.8478 \pm 0.0013$）、SIS（$262.8419 \pm 0.0079$）が $0.7\sigma$ 以内で一致した。
+  \item $n=3, 4$ で IS-Histo（$397.9176 \pm 0.0058$, $535.3122 \pm 0.0150$）と SIS（$397.9197 \pm 0.0183$, $535.3206 \pm 0.0235$）が $0.3\sigma$ 以内で一致し、さらに $n=5$ でも独立な 210 万点 IS-Histo（$675.165 \pm 0.054\,\mathrm{kJ/mol}$）と SIS が $1.0\text{--}1.2\sigma$ で一致した。
+  \item SIS（16,384 粒子$\times$8 反復、全ラダー $7.6\,\mathrm{s}$）は $n=5$（$675.246 \pm 0.039\,\mathrm{kJ/mol}$, $\mathrm{ESS}=4.17\%$）および $n=6$（$818.195 \pm 0.042\,\mathrm{kJ/mol}$, $\mathrm{ESS}=1.34\%$）まで安定に収束し、$N_{\mathrm{part}} \in \{4096, 16384, 32768\}$・MCMC スイープ数 $\{4, 8, 16\}$・提案温度 $T_0 \in \{400, 600, 800\}\,\mathrm{K}$ のすべてで $\le 0.05\,\mathrm{kJ/mol}$（$<1\sigma$）の範囲に収束した（$N_{\mathrm{part}}=32{,}768$ で $f_5=675.224 \pm 0.026$, $f_6=818.166 \pm 0.053\,\mathrm{kJ/mol}$）。$\Delta f_n$ の緩やかな上昇は $5^{12}6^8$ が 5--6 分子の $\mathrm{H_2}$ を収容できる構造的余裕を定量的に捉えている\citep{Alavi2006}。
+\end{itemize}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.98\textwidth]{fig5_temp_and_isotherms.pdf}
+  \caption{Exp E の結果。(a) 1 つのヒストグラム $g_n(W)$（$T_0=600\,\mathrm{K}$）からの多温度評価精度（$0.58\,\mathrm{ms}/T$）、(b) NIST Leachman \citep{Leachman2009} 状態方程式（実線・破線、$n_{\max}=5$）と Peng--Robinson（点線）による CS-II $\mathrm{H_2}$ 等温線、(c) sH $5^{12}6^8$（多面体凸包、$n=1\dots 6$）と CS-II $5^{12}6^4$（$n=1\dots 5$）の逐次挿入自由エネルギー $\Delta f_n$ 比較（$T=250\,\mathrm{K}$）。}
+  \label{fig:isotherms}
+\end{figure}
+
+\subsection{2 体空間密度、文献・LJD 比較、および物理モデル感度試験（Exp F）}
+\label{subsec:exp_e}
+
+\paragraph{3D FFT によるノイズゼロの 2 体周辺空間確率密度}
+3D FFT 畳み込み（式\eqref{eq:marginal_density}）はノイズゼロの 2 体周辺確率密度 $p_B(\vc{r})$ を同時に出力する（図~\ref{fig:densities}、CS-II 16 面体, $T=250\,\mathrm{K}, h=0.10\,\text{\AA}$）。単一 $\mathrm{H_2}$ の平均半径 $\langle r \rangle = 1.455\,\text{\AA}$ は $\mathrm{H_2+H_2}$ 二重占有で $1.683\,\text{\AA}$ のリング状殻へ押し出され、異種 $\mathrm{CH_4+H_2}$ では $\mathrm{CH_4}$ が $0.978 \to 1.302\,\text{\AA}$ へわずかにオフセンター化する一方、$\mathrm{H_2}$ が外殻 $2.036\,\text{\AA}$ へ押し出されるコア・シェル分離がノイズなしで可視化される。プロトン無秩序平均・結晶点群対称化（$\bar{4}3m$）・ホスト Debye--Waller 広がりおよび原子散乱因子の畳み込みを施すことで、将来的に中性子・X 線回折の Rietveld スプリットサイトや差フーリエ／MEM 密度図との直接比較が可能となる\citep{Lokshin2004}。
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.98\textwidth]{fig6_fft_2body_densities.pdf}
+  \caption{Exp F：3D FFT 畳み込みから直接得られる CS-II 16 面体（$T=250\,\mathrm{K}, h=0.10\,\text{\AA}$）内のノイズゼロ空間確率密度。(a) $\mathrm{H_2}$ 単一占有、(b) $\mathrm{H_2+H_2}$ 二重占有、(c) $\mathrm{CH_4+H_2}$ 異種二重占有（等高線：$\mathrm{CH_4}$、濃淡：$\mathrm{H_2}$）、(d) 動径確率分布 $P(r)$。}
+  \label{fig:densities}
+\end{figure}
+
+\paragraph{球対称 LJD および文献値との定量比較（CS-I $\mathrm{CH_4}$, $273.15\,\mathrm{K}$）}
+全原子 3D 積分の物理的優位性を定量化するため、CS-I $\mathrm{CH_4}$（$5^{12}, 5^{12}6^2$, $M=8$ TIP4P/Ice ケージ, $273.15\,\mathrm{K}$）の TraPPE および MT2022 モデルを、同一の $15\,\text{\AA}$ 内全水酸素殻＋LRC を球平均した多殻 LJD と直接比較した（表~\ref{tab:phys_sens}）。ほぼ球形な $5^{12}$ では差は $+0.096\,\mathrm{kJ/mol}$（TraPPE $C_{12}=2.341$ vs $2.442\,\mathrm{MPa}^{-1}$）と小さいが、扁平な $5^{12}6^2$ では球平均が異方性をならしてしまうため \textbf{$-0.496\,\mathrm{kJ/mol}$} の系統誤差が生じ、$C_{14}$ を 20\% 過小評価し（$5.113$ vs $6.361\,\mathrm{MPa}^{-1}$；MT2022 では $5.569$ vs $6.905\,\mathrm{MPa}^{-1}$）、標準 $\Delta\mu_w^0 = 1.297\,\mathrm{kJ/mol}$\citep{SloanKoh2008}での解離圧を $6.14 \to 7.42\,\mathrm{MPa}$（MT2022: $5.73 \to 6.88\,\mathrm{MPa}$）へ過大評価する。実験値（$2.56\,\mathrm{MPa}$\citep{SloanKoh2008}）との残差は、剛体ホスト近似による格子振動寄与の欠落および TIP4P/Ice--TraPPE 混合則・$\Delta\mu_w^0$ に由来する既知の約 $0.7\text{--}1.0\,\mathrm{kJ/mol}$ の差と整合する\citep{Tanaka1994,Cao2002,Waage2017}。
+
+\paragraph{物理モデル感度試験（格子定数・量子補正・Ewald 有限サイズ）}
+古典剛体ホストモデルの物理的適用限界を定量化するため、表~\ref{tab:phys_sens}の感度試験を行った。(1)~\textbf{格子定数 $\pm 1\%$ スケーリング}（体積 $\pm 3\%$）：CS-II $5^{12}6^4$（$250\,\mathrm{K}$）で $f_1$ は $\pm 0.04\,\mathrm{kJ/mol}$ に留まるが、壁反発の急峻さにより $f_4$ は $\mp 1.95\,\mathrm{kJ/mol}$、$f_5$ は $\mp 4.2\,\mathrm{kJ/mol}$ 変化し、$200\,\mathrm{MPa}$ の $\langle n_{16}\rangle$ は $2.43 \to 2.59 \to 2.75$（$\pm 0.16$ 分子）変化する。(2)~\textbf{2 次 Feynman--Hibbs 量子補正（FH2）}\citep{Feynman1965}：3D 場上の 4 次中心差分ラプラシアン $\nabla^2 w_1$ と解析的 $\nabla^2 u$ を 3D FFT に組み込んだ結果、$5^{12}6^4$ で $\Delta f_1^{\mathrm{FH2}} = +0.100\text{--}+0.115$, $\Delta f_2^{\mathrm{FH2}} = +0.533\text{--}+0.680\,\mathrm{kJ/mol}$（$250\text{--}150\,\mathrm{K}$）となった一方、狭い $5^{12}$ では $\Delta f_2^{\mathrm{FH2}}$ が \textbf{$+2.77\text{--}+4.03\,\mathrm{kJ/mol}$} へ急増し、零点量子反発が小ケージ二重占有を強く抑制することを定量示した。(3)~\textbf{Ewald 超格子有限サイズ感度}：極性 $\mathrm{CH_3Br}$（$M=8$）について CS-II $1^3$（136 水）と $2^3$（1,088 水）を比較した結果 $120.203 \pm 0.034$ vs $120.262 \pm 0.033\,\mathrm{kJ/mol}$（差 $0.059\,\mathrm{kJ/mol}$, $1.2\sigma$）となり、TS-I（$1\times 1\times 1, 1\times 1\times 2, 2\times 2\times 2$）でもプロトン無秩序ばらつきの範囲内で整合した。
+
+\begin{table}[t]
+  \centering
+  \caption{Exp F：球対称 LJD との定量比較（CS-I $\mathrm{CH_4}$, $273.15\,\mathrm{K}$）および物理モデル感度試験のまとめ。}
+  \label{tab:phys_sens}
+  \footnotesize
+  \setlength{\tabcolsep}{4pt}
+  \begin{tabular}{@{}p{4.3cm}p{4.6cm}p{6.0cm}@{}}
+    \toprule
+    検証・感度試験 & 定量結果 & 物理的解釈 \\
+    \midrule
+    CS-I $\mathrm{CH_4}$ (TraPPE, $273.15\,\mathrm{K}$)：全原子 vs 全殻 LJD & $C_{12}: 2.341$ vs $2.442\,\mathrm{MPa}^{-1}$（$+0.096\,\mathrm{kJ/mol}$）；$C_{14}: 6.361$ vs $5.113\,\mathrm{MPa}^{-1}$（\textbf{$-0.496\,\mathrm{kJ/mol}$}） & 扁平 $5^{12}6^2$ の球平均化は $C_{14}$ を 20\% 過小評価（$P_{\mathrm{diss}}: 6.14$ vs $7.42\,\mathrm{MPa}$；実験 $2.56\,\mathrm{MPa}$\citep{SloanKoh2008}）。 \\
+    CS-II $\mathrm{H_2}$ 格子定数 $\pm 1\%$（$250\,\mathrm{K}, 200\,\mathrm{MPa}$） & $\Delta f_1=\pm 0.04$, $\Delta f_4=\mp 1.95\,\mathrm{kJ/mol}$；$\langle n_{16}\rangle = 2.43 \to 2.59 \to 2.75$ & 高充填（$n\ge 3$）ほど熱膨張・ゲスト誘起膨潤への感度が増大。 \\
+    CS-II $\mathrm{H_2}$ $n_{\max}=5$ 収束 & $200\,\mathrm{MPa}$ で $p_5 = 0.0002$（$250\,\mathrm{K}$）, $0.0013$（$150\,\mathrm{K}$） & $n_{\max}=4$ 打ち切りは $\langle n_{16}\rangle$ で $<0.002$ 分子の精度で収束。 \\
+    $\mathrm{H_2}$ 状態方程式：Leachman vs PR & $200\,\mathrm{MPa}$ で $\Delta\langle n_{16}\rangle = +0.10$（$250\,\mathrm{K}$）, $+0.11$（$150\,\mathrm{K}$） & 高圧 $\mathrm{H_2}$ では PR がフガシティを過小評価するため基礎 EOS \citep{Leachman2009} を推奨。 \\
+    2 次 Feynman--Hibbs 量子補正（$\mathrm{H_2}$, $150\text{--}250\,\mathrm{K}$） & $5^{12}6^4$: $\Delta f_1=+0.10\text{--}0.12, \Delta f_2=+0.53\text{--}0.68$；$5^{12}$: $\Delta f_2=\mathbf{+2.77\text{--}4.03\,\mathrm{kJ/mol}}$ & 量子零点反発が小ケージ $5^{12}$ の二重占有を強く抑制。 \\
+    Ewald 超格子サイズ（$\mathrm{CH_3Br}$, $M=8$） & CS-II $1^3$ vs $2^3$: $120.203\pm 0.034$ vs $120.262\pm 0.033\,\mathrm{kJ/mol}$ & 周期像の有限サイズ誤差（$<0.06\,\mathrm{kJ/mol}$）はプロトン無秩序分散より小さい。 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+%======================================================================
+\section{実用指針、モデル前提、およびソフトウェア実装}
+\label{sec:discussion}
+%======================================================================
+
+\subsection{計算条件に応じた手法選択の指針}
+\label{subsec:decision}
+
+第\ref{sec:benchmarks}節の検証結果に基づき、対象のゲスト種、占有数、および温度条件に応じた推奨手法とパラメータを表~\ref{tab:guidelines}にまとめる。ホストの 3 次元ポテンシャル場はゲストに依存せず、圧縮バイナリ形式（\code{.npz}、$h=0.10\,\text{\AA}$ で 1 ケージ数 MB）としてディスクに保存できる。そのため、多数の候補分子をスクリーニングする用途では場構築の計算コストが分子数 $N_{\mathrm{guest}}$ で割られて小さくなり、1 分子あたり実質数秒で評価できる。
+
+\begin{table}[t]
+  \centering
+  \caption{計算条件に応じた推奨アルゴリズムおよびパラメータの選択指針。}
+  \label{tab:guidelines}
+  \footnotesize
+  \begin{tabular}{@{}p{3.4cm}p{4.0cm}p{7.9cm}@{}}
+    \toprule
+    対象課題 & 推奨手法 & 推奨設定・選定理由 \\
+    \midrule
+    剛体多原子・極性分子の単一占有（既定 $T\lesssim 350\,\mathrm{K}$） & 6D 分離パイロット層化 Sobol QMC（$g_1$） & $h=0.10\,\text{\AA}$（高速探索は $0.15\,\text{\AA}$）, $N_{\mathrm{target}}=10^6$, $R=8$, $\Delta w_{\mathrm{act}}=25\,\mathrm{kJ/mol}$（高温域では拡大）。無極性は $M=1\text{--}4$、極性は $M=8\text{--}16$ ケージ平均を推奨。 \\
+    単原子二重占有（同種 $A+A$・異種 $A+B$・狭ケージ） & 3D FFT 畳み込み & $h=0.15\text{--}0.20\,\text{\AA}$（$20\text{--}90\,\mathrm{ms}$）で $10^{-5}\,\mathrm{kJ/mol}$ 格子精度。ノイズゼロで窮屈な系（$\mathrm{CH_4+CH_4}$ 等）や 2 体空間密度解析に適する。 \\
+    単原子 $n=2, 3, 4$ の広温度域スイープ & 1 体場 IS-Histo（温度非依存 $g_n$） & $T_0=600\,\mathrm{K}$ 既定で $T\ge 150\,\mathrm{K}$ を $0.6\,\mathrm{ms}/T$ で評価。極低温（$T\approx 100\,\mathrm{K}, n\ge 4$）では $T_0$ を $250\text{--}300\,\mathrm{K}$ へ下げる。 \\
+    単原子高充填ラダー（$n=1\dots 6$）・極低温 & 場ガイド付き SIS＋場 MCMC & 単一実行で全 $n$ を算出。$\mathrm{ESS} \gtrsim 1\%$ を確認しつつ $N_{\mathrm{part}}=4096\text{--}16384$ 粒子、MCMC 6--8 スイープ。 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{モデル前提と今後の拡張}
+\label{subsec:limitations}
+
+本手法は古典的な剛体水格子・剛体ゲスト全原子 vdWP モデルハミルトニアンに対する高い数値精度を目指したものである。第\ref{subsec:exp_e}節で定量評価した通り、実験相平衡との定量一致には格子振動・ゲスト誘起膨潤の補正\citep{Tanaka1994}や極低温 $\mathrm{H_2}$ に対する Feynman--Hibbs 量子補正\citep{Feynman1965}が重要であり、いずれも事前計算済み 3 次元場と自然に組み合わせられる（Exp F で実演済み）。また、非球形分子の多重占有も 6 次元剛体評価を SIS＋MCMC へ組み込むことで直接拡張できる。
+
+\subsection{ソフトウェア実装と使用例}
+\label{subsec:software}
+
+本報告で定式化したすべてのアルゴリズムは、オープンソースの Python パッケージ \code{vdwp}（\url{https://github.com/vitroid/vdwp}）のサブパッケージ \code{vdwp.cage} として実装されている。コア計算の依存ライブラリは NumPy と SciPy のみであり、周期境界プロトン無秩序氷格子の自動生成にはオプション依存として GenIce2 \citep{Matsumoto2018} を用いる。独自のコンパイル拡張を含まないため環境構築が容易であり、PyPI から \code{pip install "vdwp[cage]"} で導入できる。
+
+リスト~\ref{lst:single}は、CS-II 構造の複数の $5^{12}6^4$ ケージに対してゲスト非依存の 3 次元ポテンシャル場を構築し、極性分子 $\mathrm{CH_3Br}$ の配置自由エネルギーをプロトン無秩序平均および複数温度で算出する最小限の実行例である。事前計算した場は \code{field.save\_npz(...)} および \code{CagePotentialField.load\_npz(...)} によってディスクへ保存・再利用できる。
+
+\begin{lstlisting}[style=pycode,caption={単一占有 6 次元層化 Sobol QMC による極性ゲスト（$\mathrm{CH_3Br}$）の多ケージ・多温度計算例。},label={lst:single}]
+from vdwp.cage import (
+    build_cage_potential_field, combine_cage_histograms,
+    extract_cage_environment, generate_tip4pice_lattice,
+    integrate_cage, make_ch3br_opls,
+)
+
+# 1. Generate a periodic proton-disordered CS-II TIP4P/Ice lattice
+lat = generate_tip4pice_lattice("CS2", seed=1)
+mol = make_ch3br_opls()
+
+# 2. Build guest-independent 3D fields and integrate 5^12 6^4 cages
+histos = []
+for idx in lat.cage_indices(16)[:4]:
+    env = extract_cage_environment(lat, idx)
+    field = build_cage_potential_field(env, spacing_aa=0.15)
+    histos.append(integrate_cage(field, mol, target_stage2_samples=262_144))
+
+# 3. Combine histograms and evaluate at arbitrary temperatures (< 1 ms)
+ens = combine_cage_histograms(histos)
+for T in (250.0, 273.15, 290.0):
+    f_cfg, se = ens.free_energy(T)
+    print(f"CH3Br T={T:6.2f} K : f_cfg = {f_cfg:.3f} +/- {se:.3f} kJ/mol")
+
+# 4. Persist a guest-independent 3D field for reuse with other guests
+field.save_npz("cs2_cage16.npz")
+\end{lstlisting}
+
+リスト~\ref{lst:multi}は、リスト~\ref{lst:single}で保存した同一の 3 次元ポテンシャル場を読み込み、$\mathrm{H_2}$ の多重占有自由エネルギー（3D FFT、IS-Histo、および SIS）と大分配関数による平均占有数を算出する例である。
+
+\begin{lstlisting}[style=pycode,caption={保存した同一の 3 次元ポテンシャル場を再利用する $\mathrm{H_2}$ 多重占有 3 解法および平均占有数の計算例。},label={lst:multi}]
+from vdwp import chempot
+from vdwp.cage import (
+    H2_MICHELS, CagePotentialField, cage_grand_potential_multi,
+    double_occupancy_fft, multi_occupancy_histogram, multi_occupancy_sis,
+)
+
+field = CagePotentialField.load_npz("cs2_cage16.npz")
+T = 250.0
+# Noise-free 2-body calculation via 3D FFT (also returns 2-body density)
+fft2 = double_occupancy_fft(field, H2_MICHELS, T)
+
+# Temperature-independent 3-body histogram g_3(W) via IS-Histo
+h3 = multi_occupancy_histogram(field, H2_MICHELS, n_guests=3, n_samples_per_rep=65_536)
+f3, se3 = h3.free_energy(T)
+
+# High-loading ladder n=1..4 in one sweep via SIS + MCMC
+sis = multi_occupancy_sis(field, H2_MICHELS, T, n_max=4, n_particles=4096)
+f_map = {1: fft2.f1_a_kj, 2: fft2.f2_kj, 3: sis.f_kj[3], 4: sis.f_kj[4]}
+
+# Grand potential and mean occupancy at gas fugacity f_gas = 200 MPa
+mu_cfg = chempot.ideal_gas_chemical_potential(T, 200e6)
+omega, n_mean, probs = cage_grand_potential_multi(T, mu_cfg, f_map)
+print(f"H2 @200 MPa: <n>={n_mean:.2f}, omega={omega:.3f} kJ/mol")
+\end{lstlisting}
+
+%======================================================================
+\section{結論}
+\label{sec:conclusion}
+%======================================================================
+
+本論文では、古典剛体ホスト van der Waals--Platteeuw 理論のボトルネックであった全原子ケージ配置自由エネルギー積分を高速かつ高精度に実行する統合フレームワークを定式化し、独立検証と物理モデル感度試験を行った。主な成果は次の 3 点である。
+\begin{enumerate}
+  \item 標準剛体水モデルの単一 LJ 酸素サイトを利用したゲスト非依存 3 次元場分解（任意の混合則に対応）に、有効距離変換（$s_{12}, s_6$）＋3 次 B-spline 補間、3 次元周期境界 Ewald 和、およびケージ壁多面体凸包マスクを組み合わせた。$h=0.10\,\text{\AA}$ で熱的領域 RMS $1.2\text{--}3.5\times 10^{-4}\,\mathrm{kJ/mol}$（$500\,\mathrm{kJ/mol}$ まで相対 RMS $\le 2.3\times 10^{-5}$）を達成し、極性分子の評価を直接＋Ewald 和より 181--432 倍（単一分子の場構築込み end-to-end で 26--139 倍）高速化した。
+  \item 一様 $SO(3)/S^2$ 配向サンプリング、ランダム化 6 次元 Sobol QMC、および分離パイロット 2 段階層化により選択バイアスを厳密ゼロに保ちつつ空間層化と QMC 分散削減を両立し（広いケージで時間換算約 500 倍、2.5\% 狭ポケットで約 23 倍のコスト削減、$R=32$ で $0.04\sigma$ 不偏性実証）、多ケージのプロトン無秩序平均を実用化した。
+  \item 同一の 3 次元場を再利用する単原子多重占有 3 解法を解析解および非循環な決定論的 $n=3$ Parseval 3D FFT（$9.6\,\mathrm{s}$）で独立検証した。$n=2$ は $19\,\mathrm{ms}$・格子誤差 $1.5\times 10^{-5}\,\mathrm{kJ/mol}$ でノイズゼロに解け、sH $5^{12}6^8$（多面体凸包）の 18 次元積分（$n=6$）も SIS で $7.6\,\mathrm{s}$ で収束した（$n=5$ まで IS-Histo およびパラメータ掃引で検証済み）。
+\end{enumerate}
+
+これらの手法は NumPy と SciPy のみに依存する純 Python パッケージ \code{vdwp}（\code{vdwp.cage} v0.3.1）として公開しており、多原子・極性ゲスト分子の網羅的スクリーニングや多成分混合包接水和物の相図計算の再現可能な基盤ツールとして利用できる。
+
+\section*{データおよびコードの公開}
+
+本論文のアルゴリズムは MIT ライセンスのオープンソース Python ライブラリ \code{vdwp}（\url{https://github.com/vitroid/vdwp}、PyPI パッケージ \code{vdwp}；本改訂版は v0.3.1 / git タグ \code{M2026C-v3}、初版プレプリントは v0.3.0 / git タグ \code{M2026C}）の \code{vdwp.cage} として公開している。全ベンチマーク実験スクリプト、数値データ、NIST Leachman $\mathrm{H_2}$ フガシティ表、および作図コードは関連リポジトリ \code{M2026C}（\url{https://github.com/vitroid/M2026C}）にて公開している。
+
+\section*{謝辞および生成 AI 使用の開示}
+
+本研究は、JSPS 科研費（Grant No.~24K22187）、JSPS 地域中核・特色ある研究大学強化促進事業（J-PEAKS、Grant No.~JPJS00420230010）、および自然科学研究機構 計算科学研究センターによる計算資源の提供（課題番号 26-IMS-C031）の支援を受けて行われた。クラスレート水和物の熱力学および相図に関する有益な議論に対し、田中秀樹氏に感謝する。本研究および本論文の作成にあたり、著者はアルゴリズムの改善、ベンチマーク実験スクリプトおよび作図コードの作成、文献照合、内部査読、ならびに草稿執筆において AI アシスタント（Google Gemini および内部批判的査読に Anthropic Claude）と協働した。物理的定式化と課題設定は著者が主導し、すべての数式、数値結果、図表、および引用文献を著者が確認・検証したうえで、本稿の科学的内容に対して全責任を負う。
+
+\appendix
+\section{力場パラメータおよび再現性メタデータ}
+\label{app:params}
+
+表~\ref{tab:ff_params}および表~\ref{tab:meta_params}に、本論文の全図表を \code{make bench-all figs} により完全再現するための分子間ポテンシャルパラメータ、超格子仕様、ヒストグラム設定、および乱数シードをまとめる。
+
+\begin{table}[ht]
+  \centering
+  \caption{ベンチマークに用いた全分子の相互作用パラメータおよび剛体幾何（TIP4P/Ice 酸素との Lorentz--Berthelot 混合則、$R_{\mathrm{LJ}}=15.0\,\text{\AA}$＋連続体 LRC）。}
+  \label{tab:ff_params}
+  \scriptsize
+  \setlength{\tabcolsep}{3.0pt}
+  \resizebox{\textwidth}{!}{%
+  \begin{tabular}{@{}lllcccc@{}}
+    \toprule
+    分子種 & サイト & 局所座標 $(x,y,z)$ $[\text{\AA}]$ & $\sigma$ $[\text{\AA}]$ & $\varepsilon$ $[\mathrm{kJ/mol}]$ & $q$ $[e]$ & 文献・備考 \\
+    \midrule
+    TIP4P/Ice & O & $(0, 0, -0.0651)$ & 3.1668 & 0.88211 & 0.0000 & \citet{Abascal2005} \\
+              & H1, H2 & $(0, \pm 0.7570, +0.5208)$ & 0 & 0 & $+0.5897$ & $r_{\mathrm{OH}}=0.9572\,\text{\AA}$ \\
+              & M & $(0, 0, +0.0926)$ & 0 & 0 & $-1.1794$ & $d_{\mathrm{OM}}=0.1577\,\text{\AA}$ \\
+    \midrule
+    $\mathrm{H_2}$ & $\mathrm{H_2}$ & $(0, 0, 0)$ & 2.958 & 0.30514 & 0.0 & \citet{Michels1960} ($\varepsilon/\kB=36.7\,\mathrm{K}$) \\
+    $\mathrm{CH_4}$ (TraPPE) & C & $(0, 0, 0)$ & 3.730 & 1.23054 & 0.0 & $\varepsilon/\kB=148.0\,\mathrm{K}$ \\
+    $\mathrm{CH_4}$ (MT2022) & C & $(0, 0, 0)$ & 3.758 & 1.23553 & 0.0 & \citet{Matsumoto2022} ($148.6\,\mathrm{K}$) \\
+    $\mathrm{Br_2}$ (LJ) & Br1, Br2 & $(0, 0, \pm 1.140)$ & 3.600 & 1.41300 & 0.0 & $r_{\mathrm{BrBr}}=2.28\,\text{\AA}$ \\
+    $\mathrm{CO_2}$ (EPM2) & C & $(0, 0, 0)$ & 2.757 & 0.23388 & $+0.6512$ & \citet{Harris1995} \\
+                           & O1, O2 & $(0, 0, \pm 1.149)$ & 3.033 & 0.66937 & $-0.3256$ & $r_{\mathrm{CO}}=1.149\,\text{\AA}$ \\
+    $\mathrm{CH_3Br}$ (OPLS) & C & $(0, 0, 0)$ (重心移動前) & 3.500 & 0.27614 & $+0.05$ & $r_{\mathrm{CBr}}=1.939\,\text{\AA}$ \\
+                             & Br & $(0, 0, +1.939)$ & 3.470 & 1.96648 & $-0.23$ & $r_{\mathrm{CH}}=1.090\,\text{\AA}$ \\
+                             & H1--H3 & $C_{3v}$ ($\theta_{\mathrm{HCBr}}=107.7^\circ$) & 2.500 & 0.12552 & $+0.06$ & コード内で重心原点化 \\
+    THF (5-site) & O & $(0.000, -1.196, 0)$ & 3.0676 & 0.75312 & $-0.50$ & 平面ユナイテッドアトム \\
+                 & $\mathrm{C_\alpha}$1, 2 & $(\pm 1.163, -0.397, 0)$ & 3.9833 & 0.47789 & $+0.25$ & 5 員環（$\sigma_{\mathrm{rot}}=2$） \\
+                 & $\mathrm{C_\beta}$1, 2 & $(\pm 0.765, +1.079, 0)$ & 3.9833 & 0.47789 & $0.00$ & コード内で重心原点化 \\
+    \bottomrule
+  \end{tabular}}
+\end{table}
+
+\begin{table}[ht]
+  \centering
+  \caption{Exp A--F で用いた水和物超格子仕様、離散化設定、および乱数シード一覧。}
+  \label{tab:meta_params}
+  \footnotesize
+  \setlength{\tabcolsep}{4pt}
+  \begin{tabular}{@{}lcccc@{}}
+    \toprule
+    構造 & 既定超格子 & $N_{\mathrm{water}}$ & 空水和物密度 $\rho$ $[\mathrm{g/cm}^3]$ & 壁酸素数 $Z_{\mathrm{wall}}$ \\
+    \midrule
+    CS-I (\code{CS1}) & $2\times 2\times 2$ & 368 & 0.7928 & 12 面体: 20, 14 面体: 24 \\
+    CS-II (\code{CS2}) & $2\times 2\times 2$ & 1,088 & 0.7819 & 12 面体: 20, 16 面体: 28 \\
+    TS-I (\code{TS1}) & $1\times 1\times 2$ & 344 & 0.7907 & 12 面体: 20, 14 面体: 24, 15 面体: 26 \\
+    HS-I (\code{HS1}) & $2\times 2\times 2$ & 640 & 0.7892 & 12 面体: 20, 14 面体: 24 \\
+    sH (\code{HS3}) & $2\times 2\times 2$ & 544 & 0.7770 & 12 面体: 20, 20 面体: 36 \\
+    \midrule
+    \multicolumn{5}{@{}p{14.8cm}@{}}{%
+      \textbf{既定ソルバー設定}：Ewald $\alpha = 0.36\,\text{\AA}^{-1}$、逆空間許容 $10^{-8}$、実空間 $\operatorname{erfc}$ 引数 $4.4$；単一占有ビン幅 $\Delta w = 0.05\,\mathrm{kJ/mol}$、窓幅 $100\,\mathrm{kJ/mol}$、粗ボクセル $8^3$、パイロット $2 \times 2^6$ 点/ボクセル、非活性本計算 $2^5$ 点/ボクセル、$\Delta w_{\mathrm{act}} = 25\,\mathrm{kJ/mol}$、$R=8$ 反復；IS-Histo $\Delta W = 0.05\,\mathrm{kJ/mol}$、窓幅 $120\,\mathrm{kJ/mol}$、$T_0 = 600\,\mathrm{K}$、活性サポート $w_1 \le w_{\min}+40\,\mathrm{kJ/mol}$。格子シード $= 1$（Exp A, B, D, E, F）および $42, 43, \dots$（Exp C）。
+    } \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\bibliographystyle{aipnum4-2}
+\bibliography{references}
+
+\end{document}

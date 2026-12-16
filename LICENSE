@@ -1,4 +1,21 @@
-MIT License
+Dual Licensing Notice
+=====================
+
+This repository contains both executable software/metadata and scholarly prose/figures:
+
+1. Code, benchmark scripts, test suites, Makefiles, and structured metadata files
+   (`scripts/**`, `tests/**`, `*.py`, `claims.yaml`, `CITATION.cff`, `pyproject.toml`,
+   `Makefile`, `.github/**`)
+   are licensed under the **MIT License** (see Part A below).
+
+2. Manuscripts, prose documentation, datasets, and figures
+   (`manuscript/**`, `figures/**`, `data/**`, `*.tex`, `*.pdf`, `*.md`, `*.png`, `*.svg`)
+   are licensed under **Creative Commons Attribution 4.0 International (CC BY 4.0)**
+   (see Part B below).
+
+----------------------------------------------------------------------
+Part A: MIT License (Code, Scripts, Tests, Metadata)
+----------------------------------------------------------------------
 
 Copyright (c) 2026 Masakazu Matsumoto
 
@@ -19,3 +36,14 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+----------------------------------------------------------------------
+Part B: CC BY 4.0 (Manuscripts, Figures, Datasets, Prose Documentation)
+----------------------------------------------------------------------
+
+Copyright (c) 2026 Masakazu Matsumoto
+
+This work is licensed under the Creative Commons Attribution 4.0 International
+License. To view a copy of this license, visit
+https://creativecommons.org/licenses/by/4.0/ or send a letter to
+Creative Commons, PO Box 1866, Mountain View, CA 94042, USA.

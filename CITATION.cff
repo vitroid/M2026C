@@ -1,0 +1,44 @@
+cff-version: 1.2.0
+title: "M2026C: Fast and Accurate Atomistic Cage Free-Energy Integration for van der Waals--Platteeuw Theory"
+message: "If you use this code, data, or methodology, please cite the ChemRxiv preprint and this repository."
+type: software
+version: "v3.0"
+date-released: "2026-12-16"
+license:
+  - MIT
+  - CC-BY-4.0
+authors:
+  - family-names: "Matsumoto"
+    given-names: "Masakazu"
+    email: "vitroid@gmail.com"
+    affiliation: "Research Institute for Interdisciplinary Science, Okayama University"
+repository-code: "https://github.com/vitroid/M2026C"
+url: "https://chemrxiv.org/doi/full/10.26434/chemrxiv.15013782/v2"
+# Software Heritage SWHIDs will be populated after tagging v3.0 and archiving on Software Heritage (Step 5).
+abstract: >-
+  Companion Agent-Native Research Artifact containing reproducible benchmark
+  scripts, numerical datasets, NIST Leachman H2 fugacity tables, publication
+  figures, automated claim-verification tests, and English/Japanese LaTeX
+  manuscripts for "Fast and Accurate Atomistic Cage Free-Energy Integration for
+  van der Waals--Platteeuw Theory" (implemented in vdwp.cage v0.3.1 / tag
+  M2026C-v3).
+keywords:
+  - clathrate hydrates
+  - van der Waals--Platteeuw theory
+  - cage free-energy integration
+  - quasi-Monte Carlo
+  - 3D FFT convolution
+  - multiple cage occupancy
+  - proton disorder
+  - agent-native research artifact
+preferred-citation:
+  type: article
+  authors:
+    - family-names: "Matsumoto"
+      given-names: "Masakazu"
+      affiliation: "Research Institute for Interdisciplinary Science, Okayama University"
+  title: "Fast and Accurate Atomistic Cage Free-Energy Integration for van der Waals--Platteeuw Theory"
+  year: 2026
+  journal: "ChemRxiv"
+  doi: "10.26434/chemrxiv.15013782/v2"
+  url: "https://chemrxiv.org/doi/full/10.26434/chemrxiv.15013782/v2"

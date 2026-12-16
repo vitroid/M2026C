@@ -128,9 +128,9 @@ def make_fig1_architecture() -> None:
         "Precomputed ONCE per cage\n(saved as .npz, reused for all guests)\n\n"
         r"$s_{12}(\mathbf{r}) = \Phi_{12}^{-1/12},\;\; s_6(\mathbf{r}) = \Phi_6^{-1/6}$"
         "\nTricubic B-spline (RMS $10^{-4}$ kJ/mol)\n"
-        r"Exact 3D Ewald $\Phi_{\mathrm{elec}}$ (BLAS GEMM)"
+        r"3D periodic Ewald $\Phi_{\mathrm{elec}}$ (BLAS GEMM)"
         "\n+ Continuum LRC\n"
-        r"+ Inscribed-sphere mask $|\mathbf{r}| \leq R_{\mathrm{cav}}$",
+        r"+ Polyhedral wall convex-hull mask",
         "#FFF6E5",
         C_ORANGE,
         "#A36200",
@@ -146,7 +146,7 @@ def make_fig1_architecture() -> None:
         "Rigid multi-site / polar guests\n"
         "$SO(3)$ / $S^2$ uniform orientation\n"
         "Randomized Sobol QMC (R=8)\n"
-        "2-stage adaptive stratification\n"
+        "2-stage stratification (zero bias)\n"
         "Unbiased $g_1(w)$ + replicate SE",
         "#EBF7F2",
         C_GREEN,
@@ -160,9 +160,9 @@ def make_fig1_architecture() -> None:
         2.82,
         2.05,
         "3B. Multiple Occupancy ($n \\geq 2$)",
-        r"• $n=2$ ($A{+}A, A{+}B$): 3D FFT exact"
+        r"• $n=2$ ($A{+}A, A{+}B$): 3D FFT (noise-free)"
         "\n   $O(N^3\\log N)$, spectral convergence\n"
-        r"• $n \geq 2$ (all $T$): 1-body IS-Histo $g_n(W)$"
+        r"• $n \geq 2$ (multi-$T$): 1-body IS-Histo $g_n(W)$"
         "\n   continuous jitter + spline\n"
         r"• High $n$: Field-guided SIS + MCMC",
         "#FBEFF4",
@@ -309,57 +309,63 @@ def make_fig3_single_and_proton_disorder() -> None:
     ax.grid(True, axis="y", which="both", ls=":", alpha=0.35)
     ax.legend(fontsize=7.6, loc="upper left", frameon=True)
 
-    # (b) Stage II: Sampling SE vs Runtime on the SAME 3D field (TS-I 15-hed & CS-II 16-hed THF)
+    # (b) Stage II: Fair 2x2 Sampling Ablation on the SAME 3D field (TS-I 15-hed & CS-II 16-hed THF)
     ax = axes[1]
-    s2 = db["stage2_sampling_ablation"]
-    for case_key, col, mk, lbl_case in [
-        ("TS1_15_THF", C_VERM, "o", r"TS-I $5^{12}6^3$ THF"),
-        ("CS2_16_THF", C_BLUE, "s", r"CS-II $5^{12}6^4$ THF"),
+    ds2 = json.loads((DATA / "bench_sampling_and_interp_ablations.json").read_text(encoding="utf-8"))
+    s2 = ds2["sampling_2x2"]["cases"]
+    for case_key, col, mk in [
+        ("TS1_15_THF", C_VERM, "o"),
+        ("CS2_16_THF", C_BLUE, "s"),
     ]:
         c = s2[case_key]
         ax.plot(
-            [r["elapsed_s"] for r in c["uniform_mc"]],
-            [r["se_kj"] for r in c["uniform_mc"]],
+            [r["elapsed_s"] for r in c["unstrat_prng"]],
+            [r["se_kj"] for r in c["unstrat_prng"]],
             f":{mk}",
             color=col,
-            alpha=0.65,
-            ms=4.8,
+            alpha=0.55,
+            ms=4.5,
         )
         ax.plot(
-            [r["elapsed_s"] for r in c["unstratified_sobol"]],
-            [r["se_kj"] for r in c["unstratified_sobol"]],
-            f"--{mk}",
+            [r["elapsed_s"] for r in c["unstrat_sobol"]],
+            [r["se_kj"] for r in c["unstrat_sobol"]],
+            f"-.{mk}",
             color=col,
             mfc="white",
-            ms=5.0,
+            alpha=0.80,
+            ms=4.6,
         )
-        # Deduplicate last point if max_stage2_pow2 clamped
-        st_pts = c["stratified_sobol"]
-        st_x, st_y = [], []
-        seen_n = set()
-        for r in st_pts:
-            if r["n_total"] not in seen_n:
-                seen_n.add(r["n_total"])
-                st_x.append(r["elapsed_s"])
-                st_y.append(r["se_kj"])
-        ax.plot(st_x, st_y, f"-{mk}", color=col, lw=1.8, ms=5.5)
+        # Deduplicate clamped max_stage2_pow2 points for stratified methods
+        for mkey, ls_str, lw_val, mfc_val in [
+            ("strat_prng", "--", 1.35, "white"),
+            ("strat_sobol", "-", 1.85, col),
+        ]:
+            sx, sy = [], []
+            seen_n = set()
+            for r in c[mkey]:
+                if r["n_total"] not in seen_n:
+                    seen_n.add(r["n_total"])
+                    sx.append(r["elapsed_s"])
+                    sy.append(r["se_kj"])
+            ax.plot(sx, sy, f"{ls_str}{mk}", color=col, lw=lw_val, ms=5.2, mfc=mfc_val)
 
     from matplotlib.lines import Line2D
 
     handles_s2 = [
-        Line2D([], [], color=C_DARK, ls=":", lw=1.4, label="Uniform 6D MC"),
-        Line2D([], [], color=C_DARK, ls="--", marker="o", mfc="white", ms=4.5, lw=1.3, label="Unstrat. Sobol QMC"),
-        Line2D([], [], color=C_DARK, ls="-", lw=1.8, label="2-Stage Strat. QMC"),
-        Line2D([], [], color=C_VERM, ls="-", marker="o", ms=4.8, label=r"TS-I $5^{12}6^3$ THF"),
-        Line2D([], [], color=C_BLUE, ls="-", marker="s", ms=4.8, label=r"CS-II $5^{12}6^4$ THF"),
+        Line2D([], [], color=C_DARK, ls=":", lw=1.3, label="Unstrat. PRNG"),
+        Line2D([], [], color=C_DARK, ls="-.", marker="o", mfc="white", ms=4.2, lw=1.2, label="Unstrat. Sobol"),
+        Line2D([], [], color=C_DARK, ls="--", marker="o", mfc="white", ms=4.4, lw=1.35, label="Strat. PRNG"),
+        Line2D([], [], color=C_DARK, ls="-", lw=1.85, label="Strat. Sobol (proposed)"),
+        Line2D([], [], color=C_VERM, ls="-", marker="o", ms=4.6, label=r"TS-I $5^{12}6^3$ THF"),
+        Line2D([], [], color=C_BLUE, ls="-", marker="s", ms=4.6, label=r"CS-II $5^{12}6^4$ THF"),
     ]
     ax.set_xscale("log")
     ax.set_yscale("log")
     ax.set_xlabel("Wall-clock runtime [s] (same 3D field)")
     ax.set_ylabel(r"Standard error $\mathrm{SE}(f_1)$ [kJ/mol]")
-    ax.set_title("(b) Stage II: 6D Sampling Efficiency")
+    ax.set_title(r"(b) Stage II: $2\times 2$ Sampling Ablation")
     ax.grid(True, which="both", ls=":", alpha=0.35)
-    ax.legend(handles=handles_s2, fontsize=7.0, loc="lower left", frameon=True, framealpha=0.92)
+    ax.legend(handles=handles_s2, fontsize=6.6, loc="lower left", frameon=True, framealpha=0.92, ncol=1)
 
     # (c) Proton-disorder cage-to-cage std vs within-cage QMC SE (CS2_16 & TS1_15)
     ax = axes[2]
@@ -422,15 +428,23 @@ def make_fig4_multi_occupancy_benchmark() -> None:
     lines2, labels2 = ax2.get_legend_handles_labels()
     ax.legend(lines1 + lines2, labels1 + labels2, fontsize=7.6, loc="lower left", frameon=True)
 
-    # (b) Pareto front: error vs runtime for n = 2, 3, 4 (color/marker = n, linestyle = method)
+    # (b) Pareto front: error vs runtime for n = 2, 3, 4 (non-circular deterministic FFT refs for n=2, 3)
+    d_ind = json.loads((DATA / "bench_independent_validation.json").read_text(encoding="utf-8"))
+    f3_fft_ref = d_ind["n3_deterministic_fft"][-1]["f3_kj"]  # h = 0.20 AA deterministic 3D FFT
+    refs_plot = {
+        2: d["references_16hed"]["n2_fft"],
+        3: f3_fft_ref,
+        4: d["references_16hed"]["n4_pooled"],
+    }
     ax = axes[1]
     styles = {2: ("o", C_BLUE), 3: ("s", C_ORANGE), 4: ("^", C_VERM)}
     for n in [2, 3, 4]:
         mk, col = styles[n]
+        ref_n = refs_plot[n]
         sub_nv = [r for r in d["naive_mc_16hed"] if r["n"] == n]
         ax.plot(
             [r["elapsed_s"] for r in sub_nv],
-            [abs(r["err_kj"]) for r in sub_nv],
+            [abs(r["f_kj"] - ref_n) for r in sub_nv],
             f":{mk}",
             color=col,
             alpha=0.6,
@@ -439,7 +453,7 @@ def make_fig4_multi_occupancy_benchmark() -> None:
         sub_is = [r for r in d["is_histo_16hed"] if r["n"] == n]
         ax.plot(
             [r["elapsed_s"] for r in sub_is],
-            [abs(r["err_kj"]) for r in sub_is],
+            [abs(r["f_kj"] - ref_n) for r in sub_is],
             f"-{mk}",
             color=col,
             ms=5.3,
@@ -447,7 +461,7 @@ def make_fig4_multi_occupancy_benchmark() -> None:
         sub_si = [r for r in d["sis_16hed"] if r["n"] == n]
         ax.plot(
             [r["elapsed_s_ladder"] for r in sub_si],
-            [abs(r["err_kj"]) for r in sub_si],
+            [abs(r["f_kj"] - ref_n) for r in sub_si],
             f"--{mk}",
             color=col,
             ms=5.3,
@@ -493,7 +507,7 @@ def make_fig4_multi_occupancy_benchmark() -> None:
     ax = axes[2]
     t12 = d["tight_12hed_n2"]
     f12_ref = t12["fft"]["f2_kj"]
-    methods = ["3D FFT\n(exact)", "IS-Histo\n(2.1M)", "Naive MC\n(2.1M)", "SIS\n(16k x 8)"]
+    methods = ["3D FFT\n(noise-free)", "IS-Histo\n(2.1M)", "Naive MC\n(2.1M)", "SIS\n(16k x 8)"]
     errs12 = [
         1e-5,  # exact on h=0.10 grid (visual floor)
         abs(t12["is_histo"]["f2_kj"] - f12_ref),
@@ -524,7 +538,7 @@ def make_fig4_multi_occupancy_benchmark() -> None:
             va="bottom",
             fontsize=7.6,
         )
-    ax.text(0, 1.4e-5, "exact", ha="center", va="bottom", fontsize=7.6, fontweight="bold", color=C_BLUE)
+    ax.text(0, 1.4e-5, "grid ref.", ha="center", va="bottom", fontsize=7.4, fontweight="bold", color=C_BLUE)
     ax.set_yscale("log")
     ax.set_ylim(5e-6, 3.0)
     ax.set_xticks(x3)
@@ -574,7 +588,7 @@ def make_fig5_temp_and_isotherms() -> None:
     ax.grid(True, ls=":", alpha=0.35)
     ax.legend(fontsize=7.8, loc="upper right", frameon=True)
 
-    # (b) CS-II H2 pressure-occupancy isotherms
+    # (b) CS-II H2 pressure-occupancy isotherms (Leachman 2009 EOS solid/dashed + PR dotted)
     ax = axes[1]
     for T_key, col, ls in [("150K", C_BLUE, "-"), ("200K", C_GREEN, "--"), ("250K", C_VERM, "-.")]:
         pts = d_d["cs2_isotherms"][T_key]["points"]
@@ -583,33 +597,34 @@ def make_fig5_temp_and_isotherms() -> None:
         n12 = [p["n_mean_12"] for p in pts]
         ax.plot(ps, n16, ls, color=col, lw=1.8, label=rf"$5^{{12}}6^4$, {T_key}")
         ax.plot(ps, n12, ls, color=col, lw=1.1, alpha=0.7)
-    ax.text(145, 3.68, r"Large ($5^{12}6^4$)", fontsize=8.2, color=C_DARK, fontweight="bold")
-    ax.text(200, 1.15, r"Small ($5^{12}$)", fontsize=8.2, color=C_DARK, fontweight="bold")
+        if T_key in ("150K", "250K") and "n_mean_16_pr" in pts[0]:
+            n16_pr = [p["n_mean_16_pr"] for p in pts]
+            ax.plot(ps, n16_pr, ":", color=col, lw=1.0, alpha=0.65)
+    ax.text(65, 3.88, r"Large ($5^{12}6^4$; dotted: PR EOS)", fontsize=7.5, color=C_DARK, fontweight="bold")
+    ax.text(195, 1.15, r"Small ($5^{12}$)", fontsize=8.0, color=C_DARK, fontweight="bold")
     ax.set_xlabel("Pressure $P$ [MPa]")
     ax.set_ylabel(r"Mean cage occupancy $\langle n \rangle$")
-    ax.set_title(r"(b) CS-II $\mathrm{H_2}$ Occupancy Isotherms")
+    ax.set_title(r"(b) CS-II $\mathrm{H_2}$ Isotherms (Leachman EOS)")
     ax.set_xlim(0, 305)
-    ax.set_ylim(0, 4.1)
+    ax.set_ylim(0, 4.15)
     ax.grid(True, ls=":", alpha=0.35)
-    ax.legend(fontsize=7.6, loc="center right", frameon=True)
+    ax.legend(fontsize=7.4, loc="center right", frameon=True)
 
-    # (c) sH (HS3) 20-hedron (5^12 6^8) n=1..6 incremental free energy & 250 K isotherm
+    # (c) sH (HS3) 20-hedron (5^12 6^8) n=1..6 incremental free energy (polyhedral hull) vs CS-II
     ax = axes[2]
     sh = d_d["sh_20hedron"]
     ns = list(range(1, 7))
     df_sh = [sh["sis_n1_to_6"]["delta_f_kj"][str(k)] for k in ns]
     se_sh = [sh["sis_n1_to_6"]["se_kj"][str(k)] for k in ns]
-    # Also CS-II 16-hedron incremental df at 250 K for direct comparison
     f16_250 = d_d["cs2_isotherms"]["250K"]["f16_kj"]
-    ns16 = [1, 2, 3, 4]
-    df_16 = [f16_250["1"], f16_250["2"] - f16_250["1"], f16_250["3"] - f16_250["2"], f16_250["4"] - f16_250["3"]]
+    ns16 = [1, 2, 3, 4, 5] if "5" in f16_250 else [1, 2, 3, 4]
+    df_16 = [f16_250["1"]] + [f16_250[str(k)] - f16_250[str(k - 1)] for k in ns16[1:]]
 
-    ax.errorbar(ns, df_sh, yerr=se_sh, fmt="-o", color=C_PURPLE, capsize=3, label=r"sH $5^{12}6^8$ (SIS $n=1\dots 6$)")
-    ax.plot(ns16, df_16, "--s", color=C_BLUE, label=r"CS-II $5^{12}6^4$ ($n=1\dots 4$)")
-    # Horizontal reference line for mu_H2 at 250 K, 200 MPa
+    ax.errorbar(ns, df_sh, yerr=se_sh, fmt="-o", color=C_PURPLE, capsize=3, label=r"sH $5^{12}6^8$ (hull, $n=1\dots 6$)")
+    ax.plot(ns16, df_16, "--s", color=C_BLUE, label=rf"CS-II $5^{{12}}6^4$ ($n=1\dots {ns16[-1]}$)")
     p200_mu = [p["mu_kj"] for p in d_d["cs2_isotherms"]["250K"]["points"] if abs(p["P_MPa"] - 200.0) < 1e-6][0]
     ax.axhline(p200_mu, color=C_GRAY, ls=":", lw=1.2)
-    ax.text(1.1, p200_mu + 0.5, r"$\mu_{\mathrm{H_2}}$ (250 K, 200 MPa)", fontsize=7.6, color=C_GRAY)
+    ax.text(1.1, p200_mu + 0.6, r"$\mu_{\mathrm{H_2}}$ (250 K, 200 MPa)", fontsize=7.5, color=C_GRAY)
 
     ax.set_xticks(ns)
     ax.set_xlabel("Occupancy number $n$")
