@@ -15,7 +15,8 @@ artifact:
       pinned_tag: "M2026C-v3"
       pinned_version: "0.3.1"
       pinned_commit: "9f327ee13380dd23ae397d626cfb1e5ae2371f66"
-      notes: "Exact full SHA of vdwp v0.3.1 (tag M2026C-v3); initial v1 preprint used v0.3.0 / tag M2026C (a949e0a5371cc88492113823cdc55a70552641ff)."
+      swhid: "swh:1:rel:0b70dec659d6202a7ef1cd7beb98f306a201bf87"
+      notes: "Exact full SHA and Software Heritage SWHID of vdwp v0.3.1 (tag M2026C-v3); initial v1 preprint used v0.3.0 / tag M2026C (a949e0a5371cc88492113823cdc55a70552641ff, swh:1:rel:7f6c30198341a9db9afe1974b89100f78a9b74b3)."
 
 assumptions:
   - id: A1

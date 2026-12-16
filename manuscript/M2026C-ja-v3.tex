@@ -720,9 +720,9 @@ print(f"H2 @200 MPa: <n>={n_mean:.2f}, omega={omega:.3f} kJ/mol")
 
 これらの手法は NumPy と SciPy のみに依存する純 Python パッケージ \code{vdwp}（\code{vdwp.cage} v0.3.1）として公開しており、多原子・極性ゲスト分子の網羅的スクリーニングや多成分混合包接水和物の相図計算の再現可能な基盤ツールとして利用できる。
 
-\section*{データおよびコードの公開}
+\section*{データ・コードおよび Agent-Native Research Artifact の公開}
 
-本論文のアルゴリズムは MIT ライセンスのオープンソース Python ライブラリ \code{vdwp}（\url{https://github.com/vitroid/vdwp}、PyPI パッケージ \code{vdwp}；本改訂版は v0.3.1 / git タグ \code{M2026C-v3}、初版プレプリントは v0.3.0 / git タグ \code{M2026C}）の \code{vdwp.cage} として公開している。全ベンチマーク実験スクリプト、数値データ、NIST Leachman $\mathrm{H_2}$ フガシティ表、および作図コードは関連リポジトリ \code{M2026C}（\url{https://github.com/vitroid/M2026C}）にて公開している。
+本論文のアルゴリズムは MIT ライセンスのオープンソース Python ライブラリ \code{vdwp}（\url{https://github.com/vitroid/vdwp}、PyPI パッケージ \code{vdwp}；本改訂版は v0.3.1 / 注釈付き git タグ \code{M2026C-v3}、Software Heritage 永続アーカイブ \href{https://archive.softwareheritage.org/swh:1:rel:0b70dec659d6202a7ef1cd7beb98f306a201bf87;origin=https://github.com/vitroid/vdwp;visit=swh:1:snp:2f8698ccb1af9ee1f022a68a439737e370f79b50}{\nolinkurl{swh:1:rel:0b70dec659d6202a7ef1cd7beb98f306a201bf87}}、初版プレプリントは v0.3.0 / タグ \code{M2026C}）の \code{vdwp.cage} として公開している。全ベンチマーク実験スクリプト、数値データ、NIST Leachman $\mathrm{H_2}$ フガシティ表、および作図コードは、MIT / CC-BY-4.0 デュアルライセンスの \textbf{Agent-Native Research Artifact} として関連リポジトリ \code{M2026C}（\url{https://github.com/vitroid/M2026C}；注釈付きリリースタグ \code{v3.0}、ISO/IEC~18670 準拠 Software Heritage 永続アーカイブ \href{https://archive.softwareheritage.org/swh:1:rel:fc2d0ce927dea5610b9c4bccc38ad083e002f915;origin=https://github.com/vitroid/M2026C;visit=swh:1:snp:eab43a5e88803759c4660591ee67e6dad8724f07}{\nolinkurl{swh:1:rel:fc2d0ce927dea5610b9c4bccc38ad083e002f915}}）にて公開している。同リポジトリには LaTeX 原稿・PDF に加え、AI エージェント入口文書（\code{AGENTS.md}）、機械可読な主張・前提・非主張仕様（\code{claims.yaml}）、主張検証とコード・原稿同期の自動テスト（\code{tests/test\_claims.py}）、試行錯誤・査読対応記録（\code{EXPLORATION.md}）、引用メタデータ（\code{CITATION.cff}）、および人間・AI による公開査読用 Issue テンプレート（\code{.github/ISSUE\_TEMPLATE/peer-review.yml}）を収録している。
 
 \section*{謝辞および生成 AI 使用の開示}
 

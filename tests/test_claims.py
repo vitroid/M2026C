@@ -104,6 +104,8 @@ class TestM2026CClaims(unittest.TestCase):
             "3.9833",   # THF sigma_C
             "0.36",     # Ewald alpha
             "M2026C-v3",
+            "swh:1:rel:fc2d0ce927dea5610b9c4bccc38ad083e002f915",
+            "swh:1:rel:0b70dec659d6202a7ef1cd7beb98f306a201bf87",
         ]
         for tex_path in MANUSCRIPT_FILES:
             self.assertTrue(tex_path.exists(), f"Missing manuscript: {tex_path}")

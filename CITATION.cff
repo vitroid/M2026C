@@ -14,7 +14,16 @@ authors:
     affiliation: "Research Institute for Interdisciplinary Science, Okayama University"
 repository-code: "https://github.com/vitroid/M2026C"
 url: "https://chemrxiv.org/doi/full/10.26434/chemrxiv.15013782/v2"
-# Software Heritage SWHIDs will be populated after tagging v3.0 and archiving on Software Heritage (Step 5).
+identifiers:
+  - type: swh
+    value: "swh:1:rel:fc2d0ce927dea5610b9c4bccc38ad083e002f915"
+    description: "Software Heritage permanent archive of M2026C v3.0 release (ISO/IEC 18670 SWHID)"
+  - type: swh
+    value: "swh:1:rev:93933170ecad8139d6329ea62469e80a271b3e13"
+    description: "Software Heritage permanent archive of M2026C v3.0 commit"
+  - type: swh
+    value: "swh:1:rel:0b70dec659d6202a7ef1cd7beb98f306a201bf87"
+    description: "Software Heritage permanent archive of pinned companion library vdwp v0.3.1 (tag M2026C-v3)"
 abstract: >-
   Companion Agent-Native Research Artifact containing reproducible benchmark
   scripts, numerical datasets, NIST Leachman H2 fugacity tables, publication

@@ -1,10 +1,18 @@
 # M2026C
 
+[![SWH](https://archive.softwareheritage.org/badge/swh:1:rel:fc2d0ce927dea5610b9c4bccc38ad083e002f915/)](https://archive.softwareheritage.org/swh:1:rel:fc2d0ce927dea5610b9c4bccc38ad083e002f915;origin=https://github.com/vitroid/M2026C;visit=swh:1:snp:eab43a5e88803759c4660591ee67e6dad8724f07)
+[![vdwp SWH](https://archive.softwareheritage.org/badge/swh:1:rel:0b70dec659d6202a7ef1cd7beb98f306a201bf87/)](https://archive.softwareheritage.org/swh:1:rel:0b70dec659d6202a7ef1cd7beb98f306a201bf87;origin=https://github.com/vitroid/vdwp;visit=swh:1:snp:2f8698ccb1af9ee1f022a68a439737e370f79b50)
+
 **Agent-Native Research Artifact** containing benchmark scripts, numerical datasets, figure-generation routines, automated claim-verification tests, and synchronized English/Japanese LaTeX manuscripts for:
 
 > **Fast and Accurate Atomistic Cage Free-Energy Integration for van der Waals--Platteeuw Theory**  
 > Masakazu Matsumoto (Research Institute for Interdisciplinary Science, Okayama University)  
 > Preprint: https://chemrxiv.org/doi/full/10.26434/chemrxiv.15013782/v2
+
+## Permanent Software Heritage Archive (ISO/IEC 18670 SWHID)
+
+- **`M2026C` (`v3.0` release)**: [`swh:1:rel:fc2d0ce927dea5610b9c4bccc38ad083e002f915`](https://archive.softwareheritage.org/swh:1:rel:fc2d0ce927dea5610b9c4bccc38ad083e002f915;origin=https://github.com/vitroid/M2026C;visit=swh:1:snp:eab43a5e88803759c4660591ee67e6dad8724f07) (commit `swh:1:rev:93933170ecad8139d6329ea62469e80a271b3e13`)
+- **Pinned companion library `vdwp` (`v0.3.1` / tag `M2026C-v3`)**: [`swh:1:rel:0b70dec659d6202a7ef1cd7beb98f306a201bf87`](https://archive.softwareheritage.org/swh:1:rel:0b70dec659d6202a7ef1cd7beb98f306a201bf87;origin=https://github.com/vitroid/vdwp;visit=swh:1:snp:2f8698ccb1af9ee1f022a68a439737e370f79b50) (commit `swh:1:rev:9f327ee13380dd23ae397d626cfb1e5ae2371f66`)
 
 All core algorithms are implemented in the open-source Python library **`vdwp`** (`vdwp.cage` subpackage):
 - Repository: https://github.com/vitroid/vdwp
