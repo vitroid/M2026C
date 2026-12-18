@@ -1,0 +1,68 @@
+{
+  "@context": "https://w3id.org/codemeta/3.0",
+  "@type": "SoftwareSourceCode",
+  "name": "M2026C: Fast and Accurate Atomistic Cage Free-Energy Integration for van der Waals--Platteeuw Theory",
+  "description": "Companion Agent-Native Research Artifact containing reproducible benchmark scripts, numerical datasets, NIST Leachman H2 fugacity tables, publication figures, automated claim-verification tests, and English/Japanese LaTeX manuscripts for \"Fast and Accurate Atomistic Cage Free-Energy Integration for van der Waals--Platteeuw Theory\" (implemented in vdwp.cage v0.3.1 / tag M2026C-v3).",
+  "version": "v3.0",
+  "datePublished": "2026-12-16",
+  "codeRepository": "https://github.com/vitroid/M2026C",
+  "url": "https://chemrxiv.org/doi/full/10.26434/chemrxiv.15013782/v2",
+  "license": [
+    "https://spdx.org/licenses/MIT",
+    "https://spdx.org/licenses/CC-BY-4.0"
+  ],
+  "author": [
+    {
+      "@type": "Person",
+      "givenName": "Masakazu",
+      "familyName": "Matsumoto",
+      "email": "vitroid@gmail.com",
+      "affiliation": {
+        "@type": "Organization",
+        "name": "Research Institute for Interdisciplinary Science, Okayama University"
+      }
+    }
+  ],
+  "programmingLanguage": [
+    "Python",
+    "LaTeX"
+  ],
+  "keywords": [
+    "clathrate hydrates",
+    "van der Waals--Platteeuw theory",
+    "cage free-energy integration",
+    "quasi-Monte Carlo",
+    "3D FFT convolution",
+    "multiple cage occupancy",
+    "proton disorder",
+    "agent-native research artifact",
+    "agent-native-paper"
+  ],
+  "identifier": [
+    "swh:1:rel:fc2d0ce927dea5610b9c4bccc38ad083e002f915",
+    "swh:1:rev:93933170ecad8139d6329ea62469e80a271b3e13",
+    "swh:1:rel:0b70dec659d6202a7ef1cd7beb98f306a201bf87"
+  ],
+  "referencePublication": {
+    "@type": "ScholarlyArticle",
+    "name": "Fast and Accurate Atomistic Cage Free-Energy Integration for van der Waals--Platteeuw Theory",
+    "author": [
+      {
+        "@type": "Person",
+        "givenName": "Masakazu",
+        "familyName": "Matsumoto",
+        "affiliation": {
+          "@type": "Organization",
+          "name": "Research Institute for Interdisciplinary Science, Okayama University"
+        }
+      }
+    ],
+    "datePublished": "2026",
+    "isPartOf": {
+      "@type": "Periodical",
+      "name": "ChemRxiv"
+    },
+    "identifier": "https://doi.org/10.26434/chemrxiv.15013782/v2",
+    "url": "https://chemrxiv.org/doi/full/10.26434/chemrxiv.15013782/v2"
+  }
+}
